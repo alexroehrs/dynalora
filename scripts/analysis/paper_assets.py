@@ -664,6 +664,27 @@ if ks is not None:
                                         round(r.boot_hi, 2)) for r in ks.assign(w=w).sort_values('w').tail(3).itertuples()])
 
 
+# ---- Variation between disjoint halves of the test items ----------------------------------------------------------
+sc, sa, se = _opt('subset_curves'), _opt('subset_amplification'), _opt('subset_equal_divergence')
+if sc is not None:
+    N['subsets_curves'] = dict(points=len(sc), items=sorted(int(x) for x in sc.n.unique()),
+                               half_sd_median=round(100 * float(sc.half_sd.median()), 2), half_sd_max=round(100 * float(sc.half_sd.max()), 2),
+                               gap_median=round(100 * float(sc.gap_median.median()), 2), gap_p95_max=round(100 * float(sc.gap_p95.max()), 1),
+                               half_sd_by_task={t: round(100 * float(v), 2) for t, v in sc.groupby('task').half_sd.median().items()})
+if sa is not None:
+    N['subsets_amplification'] = dict(comparisons=len(sa), gain_in_both_max=round(float(sa.gain_in_both.max()), 3),
+                                      gain_in_both_above_half=int((sa.gain_in_both > 0.5).sum()),
+                                      loss_in_both_above_half=int((sa.loss_in_both > 0.5).sum()),
+                                      top=[(r.model, r.task, int(r.seed), r.form, r.factor, round(100 * r.delta, 1), round(r.gain_in_both, 3))
+                                           for r in sa.sort_values('gain_in_both').tail(3).itertuples()])
+if se is not None:
+    N['subsets_equal_divergence'] = dict(comparisons=len(se), within2=int(se.within2.sum()),
+                                         same_side_median=round(float(se.same_side_in_both.median()), 3),
+                                         same_side_above_half=int((se.same_side_in_both > 0.5).sum()),
+                                         same_side_within2_median=round(float(se[se.within2].same_side_in_both.median()), 3),
+                                         half_sd_median=round(100 * float(se.half_sd.median()), 2))
+
+
 # ---- Validation loss along training (appendix) --------------------------------------------------------------------
 def fig_loss(lc):
     fig, axes = plt.subplots(1, 4, figsize=(7.0, 1.9))

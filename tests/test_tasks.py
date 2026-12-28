@@ -354,6 +354,15 @@ def test_analysis_on_synthetic_scores(tmp_path):
     assert row.factor_logit == pytest.approx(1 + 2.5 / 4.5, abs=1e-6) and row['items'] == 10 and row.boot_failed == 0
     assert row.boot_lo == pytest.approx(row.factor_logit) and row.boot_hi == pytest.approx(row.factor_logit)
     assert row.diff_at_lo == pytest.approx(row['diff']) and row.diff_at_hi == pytest.approx(row['diff'])
+    # Disjoint halves of the test items: the score of one half varies around the score of the full set.
+    sc = pd.read_csv(out / 'subset_curves.csv')
+    assert (sc.half_sd >= 0).all() and (sc.gap_median <= sc.gap_p95 + 1e-12).all() and set(sc.form) == {'logit', 'weight'}
+    sa = pd.read_csv(out / 'subset_amplification.csv')
+    assert sa.factor.min() > 1 and ((sa.gain_in_both + sa.loss_in_both) <= 1 + 1e-12).all()
+    se = pd.read_csv(out / 'subset_equal_divergence.csv')
+    matched = pd.read_csv(out / 'equal_divergence.csv').dropna(subset=['factor_logit'])
+    assert se.same_side_in_both.between(0, 1).all() and len(se) == len(matched)
+    assert se['diff'].to_numpy() == pytest.approx(matched.weight_minus_logit.to_numpy(), abs=1e-9)
     ge = pd.read_csv(out / 'gsm8k_errors.csv').set_index('factor')
     assert (ge.loc[2.0, ['lost', 'not_ended', 'inconsistent', 'consistent', 'gained']] == [10, 3, 4, 3, 0]).all()
     assert ge.loc[2.0, 'score'] == pytest.approx(0.5) and ge.loc[2.0, 'bound'] == pytest.approx(0.65)

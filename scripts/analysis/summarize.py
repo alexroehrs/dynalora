@@ -32,6 +32,9 @@ to ``<results>/level4/analysis/``:
 * ``kl_sensitivity.csv``  for each weight-space factor, the 95% bootstrap interval of the matched logit-space
                         factor over the items on which the divergence is measured, and the paired difference in
                         own-task score at the two ends of that interval;
+* ``subset_curves.csv``, ``subset_amplification.csv``, ``subset_equal_divergence.csv``  variation of the own-task
+                        score, of the change from factor 1 above it, and of the difference between the forms at
+                        equal divergence over random splits of the test items into two disjoint halves;
 * ``loss_curves.csv``   validation loss, and training loss where it was recorded, of every fully trained adapter
                         along the optimizer steps (from ``train_log.json``), with the steps of the checkpoints;
 * ``throughput.csv``    median decoding throughput per configuration and batch size (``scripts/throughput.py``),
@@ -301,6 +304,66 @@ def kl_sensitivity(data, rng):
                 r[name] = _score_diff(ww, wl, x, lam_w, v) if np.isfinite(v) else np.nan
             rows.append(r)
     return pd.DataFrame(rows)
+
+
+def subsets(data, eq, rng, splits=1000):
+    """Measure how much the results vary between disjoint subsets of the test items.
+
+    The test items of every fully trained adapter are split at random into two disjoint halves, ``splits`` times.
+    Three tables are returned: the own-task score of each point, with the standard deviation of the score of one
+    half and the absolute difference between the two halves; the change from factor 1 at every factor above it,
+    with the share of the splits in which both halves show a gain; and the difference between the forms at equal
+    divergence, at the matched factor of the full set, with the share of the splits in which both halves fall on
+    the same side of the two-point margin as the full set.
+    """
+    cv, am, ed = [], [], []
+    for (model, task, seed, ckpt), rec in data.items():
+        if ckpt != 100 or 'own' not in rec:
+            continue
+        own, wide = rec['own'], {}
+        for form in ('logit', 'weight'):
+            w = _wide(own[own.form == form]).dropna()
+            if len(w) < 4:
+                continue
+            wide[form] = w
+            n, h = len(w), len(w) // 2
+            perm = rng.permuted(np.tile(np.arange(n), (splits, 1)), axis=1)
+            x = w.to_numpy(float)
+            a, b = x[perm[:, :h]].mean(1), x[perm[:, h:2 * h]].mean(1)
+            for j, lam in enumerate(w.columns):
+                gap = np.abs(a[:, j] - b[:, j])
+                cv.append(dict(model=model, task=task, seed=seed, form=form, factor=lam, n=n, score=x[:, j].mean(),
+                               half_sd=a[:, j].std(), gap_median=np.median(gap), gap_p95=np.percentile(gap, 95)))
+            if 1.0 in w.columns:
+                one = list(w.columns).index(1.0)
+                for j, lam in enumerate(w.columns):
+                    if lam > 1:
+                        da, db = a[:, j] - a[:, one], b[:, j] - b[:, one]
+                        am.append(dict(model=model, task=task, seed=seed, form=form, factor=lam,
+                                       delta=x[:, j].mean() - x[:, one].mean(), half_sd=da.std(),
+                                       gain_in_both=float(((da > 0) & (db > 0)).mean()),
+                                       loss_in_both=float(((da < 0) & (db < 0)).mean())))
+        if len(wide) < 2 or eq is None or eq.empty:
+            continue
+        e = eq[(eq.model == model) & (eq.task == task) & (eq.seed == seed) & eq.factor_logit.notna()]
+        wl, ww = wide['logit'], wide['weight']
+        items = ww.index.intersection(wl.index)
+        n, h = len(items), len(items) // 2
+        perm = rng.permuted(np.tile(np.arange(n), (splits, 1)), axis=1)
+        gl = wl.columns.to_numpy(float)
+        for r in e.itertuples():
+            seg = ((gl < 1) if r.factor_weight < 1 else (gl >= 1)) | (gl == 1)
+            x = gl[seg]
+            hi = int(np.searchsorted(x, r.factor_logit)); hi = min(max(hi, 1), len(x) - 1)
+            lo_f, hi_f = x[hi - 1], x[hi]
+            t = 0.0 if hi_f == lo_f else (r.factor_logit - lo_f) / (hi_f - lo_f)
+            d = (ww.loc[items, r.factor_weight] - ((1 - t) * wl.loc[items, lo_f] + t * wl.loc[items, hi_f])).to_numpy(float)
+            da, db = d[perm[:, :h]].mean(1), d[perm[:, h:2 * h]].mean(1)
+            inside = abs(d.mean()) <= 0.02
+            same = ((np.abs(da) <= 0.02) == inside) & ((np.abs(db) <= 0.02) == inside)
+            ed.append(dict(model=model, task=task, seed=seed, factor_weight=r.factor_weight, n=n, diff=d.mean(),
+                           half_sd=da.std(), within2=bool(inside), same_side_in_both=float(same.mean())))
+    return pd.DataFrame(cv), pd.DataFrame(am), pd.DataFrame(ed)
 
 
 def losses(adapters):
@@ -623,17 +686,19 @@ def main():
     if not data:
         raise SystemExit(f'no scores under {root}/scores')
     # An independent random stream is assigned to each analysis.
-    r_cv, r_cr, r_eq, r_am, r_pl, r_ge, r_ks = (np.random.default_rng([a.seed, i]) for i in range(7))
+    r_cv, r_cr, r_eq, r_am, r_pl, r_ge, r_ks, r_ss = (np.random.default_rng([a.seed, i]) for i in range(8))
     cv = curves(data, r_cv); cr = cross(data, r_cr); be = bench(os.path.join(root, 'bench'))
     fr = frontier(cv, cr, be); kl = kl_table(data); eq = equal_divergence(data, kl, r_eq)
     at = attenuation(cv); am = amplification(data, r_am); tr = truncated(cv); sd = seeds(cv)
     pl = plausibility(os.path.join(root, 'scores'), r_pl); th = throughput(os.path.join(root, 'throughput'))
     ge = gsm8k_errors(os.path.join(root, 'scores'), r_ge)
     ks = kl_sensitivity(data, r_ks); ls = losses(os.path.join(root, 'adapters'))
+    sc, sa, se = subsets(data, eq, r_ss)
     for name, df in (('curves', cv), ('curves_seeds', sd), ('cross', cr), ('bench', be), ('frontier', fr), ('kl', kl),
                      ('equal_divergence', eq), ('attenuation', at), ('amplification', am), ('truncated', tr),
                      ('plausibility', pl), ('throughput', th), ('gsm8k_errors', ge), ('kl_sensitivity', ks),
-                     ('loss_curves', ls)):
+                     ('loss_curves', ls), ('subset_curves', sc), ('subset_amplification', sa),
+                     ('subset_equal_divergence', se)):
         if df is None or df.empty:
             print(f'{name}: no input yet, skipped'); continue
         df.to_csv(os.path.join(out, f'{name}.csv'), index=False)
