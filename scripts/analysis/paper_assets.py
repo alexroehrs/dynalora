@@ -519,7 +519,7 @@ Model & Task & Rule & 1 & %s \\
                       ended_min=round(100 * float(pl.ended.min()), 1))
 if th is not None:
     order = ['base', 'adapter', 'weight', 'weight_merged', 'logit', 'logit_plaus']
-    lab = {'base': 'Base model', 'adapter': 'Adapter (factor 1)', 'weight': 'Weight space, active',
+    lab = {'base': r'\shortstack[l]{Base model (LoRA\\attached, disabled)}', 'adapter': 'Adapter (factor 1)', 'weight': 'Weight space, active',
            'weight_merged': 'Weight space, merged', 'logit': 'Logit space', 'logit_plaus': 'Logit space, constrained'}
     bss = sorted(th.batch_size.unique())
     rows = []
@@ -607,14 +607,14 @@ def eq_summary_table(e):
                 f'{s["ci_within2"]} & {s["significant"]} \\\\')
 
     w = e.factor_weight
-    rows = [row('$\\lambda_w$ from 0.05 to 0.25', e[w <= 0.25]),
-            row('$\\lambda_w$ from 0.5 to 1.25', e[(w > 0.25) & (w <= 1.25)]),
-            row('$\\lambda_w$ of 1.5 and 2', e[(w > 1.25) & (w <= 2)]),
-            row('$\\lambda_w$ of 3', e[w > 2]),
+    rows = [row('$\\lambda_w$ 0.05 to 0.25', e[w <= 0.25]),
+            row('$\\lambda_w$ 0.5 to 1.25', e[(w > 0.25) & (w <= 1.25)]),
+            row('$\\lambda_w$ 1.5 and 2', e[(w > 1.25) & (w <= 2)]),
+            row('$\\lambda_w$ 3', e[w > 2]),
             r'\midrule',
-            row('Grid interval of 0.05', e[e.width.round(3) == 0.05]),
-            row('Grid interval of 0.1', e[e.width.round(3) == 0.1]),
-            row('Grid interval of 0.25 or more', e[e.width.round(3) >= 0.25]),
+            row('Grid interval 0.05', e[e.width.round(3) == 0.05]),
+            row('Grid interval 0.1', e[e.width.round(3) == 0.1]),
+            row('Grid interval $\\geq$ 0.25', e[e.width.round(3) >= 0.25]),
             r'\midrule',
             row('All comparisons', e)]
     return (r"""\begin{table}[!t]
