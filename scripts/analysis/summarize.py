@@ -451,7 +451,8 @@ def plausibility(scores, rng):
 
 
 def _texts(d, form):
-    """{(factor, item): generated answer} of one form; answers regenerated with a larger budget come last."""
+    """Return the generated answers of one scaling form, indexed by (factor, item). Answers regenerated with a
+    larger token budget supersede the original ones."""
     out = {}
     for name in (f'own__{form}__outputs.jsonl', f'own__{form}__ext_outputs.jsonl'):
         p = os.path.join(d, name)
@@ -464,7 +465,12 @@ def _texts(d, form):
 
 
 def gsm8k_errors(scores, rng):
-    """GSM8K items lost from factor 1 at every other factor, by kind of failure, and the bound of truncation."""
+    """Classify the GSM8K answers that are correct at factor 1 and incorrect at another factor.
+
+    Each such answer is assigned to one of three categories: not concluded within the token budget, concluded
+    with at least one inconsistent equation, or concluded with consistent equations only. The function also
+    reports an upper bound on the score, obtained by counting every answer not concluded within the budget as
+    correct, and the paired bootstrap interval of the difference between this bound and the score at factor 1."""
     rows = []
     for d in sorted(glob.glob(os.path.join(scores, '*'))):
         m = NAME.match(os.path.basename(d))

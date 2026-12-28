@@ -52,7 +52,7 @@ def test_numbers_and_gsm8k():
 
 def test_equation_errors():
     assert T.equation_errors('3000-1000=$2000 so 2000*.1=$200') == (2, 0)
-    assert T.equation_errors('The total is 50+120*12 = 1440') == (1, 1)          # precedence: 1490
+    assert T.equation_errors('The total is 50+120*12 = 1440') == (1, 1)          # the conventional precedence gives 1490
     assert T.equation_errors('52/12=4.33, 10 x $6.50 = $65 and 1,200/3=400') == (3, 0)
     assert T.equation_errors('4+3=8 feet and 2*3=6') == (2, 1)
     assert T.equation_errors('no equation here, 5/0=1') == (0, 0)
@@ -317,7 +317,9 @@ def test_analysis_on_synthetic_scores(tmp_path):
                                    for lam in p_own for it in items[:10]])
                 kl.to_csv(d / f'kl__{form}.csv', index=False)
     d = root / 'm__gsm8k__s42'; d.mkdir()
-    g = []                 # items 0-9 right everywhere; at factor 2: 10-12 cut, 13-16 wrong equation, 17-19 consistent
+    # Items 0 to 9 are correct at every factor. At factor 2, items 10 to 12 exceed the token budget, items 13 to 16
+    # contain an inconsistent equation and items 17 to 19 contain consistent equations only.
+    g = []
     for lam in (0.0, 1.0, 2.0):
         for k, it in enumerate(items[:20]):
             wrong = lam == 2.0 and k >= 10

@@ -423,7 +423,7 @@ g = full[(full.task == 'gsm8k') & (full.seed == 42) & (full.factor == 0) & (full
 N['gsm8k_base_ended'] = {m: round(100 * float(x), 1) for m, x in zip(g.model, g.ended)}
 
 
-# ---- GSM8K answers lost under amplification, by kind of failure (when the analysis table exists) ---------------
+# ---- Classification of the GSM8K answers lost under amplification (when the analysis table exists) -------------
 def gsm8k_errors_table(ge):
     rows = []
     for model in (Q, P):

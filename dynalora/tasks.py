@@ -256,7 +256,8 @@ _TOK = re.compile(r'\d+\.?\d*|\.\d+|[-+*/]')
 
 
 def _arith(expr):
-    """Value of a chain of numbers joined by + - * / with the usual precedence; None when it cannot be evaluated."""
+    """Evaluate an arithmetic expression composed of numerals joined by the operators +, -, * and /, observing the
+    conventional operator precedence. Returns None when the expression is malformed or involves a division by zero."""
     tok = _TOK.findall(expr.replace(',', '').replace('$', '').replace('x', '*').replace('×', '*'))
     if len(tok) % 2 == 0:
         return None
@@ -278,11 +279,14 @@ def _arith(expr):
 
 
 def equation_errors(text):
-    """(number of equations ``a op b ... = c`` written in a worked solution, number of them that do not hold).
+    """Count the equations stated in a worked solution and those that are arithmetically inconsistent.
 
-    An equation holds when its right-hand side equals the left-hand side rounded or truncated to the decimals
-    shown. Equations with percent signs, units between the operands or words are not matched, so the count is
-    a heuristic lower bound on the arithmetic slips of an answer."""
+    An equation is any expression of the form ``a op b ... = c``. It is considered consistent when the stated
+    result equals the value of the left-hand side, rounded or truncated to the number of decimal places shown.
+    Expressions that contain percent signs, units between the operands or words are not recognised; the second
+    count is therefore a heuristic lower bound on the number of arithmetic errors in the answer.
+
+    Returns the pair (number of equations, number of inconsistent equations)."""
     n = bad = 0
     for lhs, rhs in _EQ.findall(text):
         v = _arith(lhs)
