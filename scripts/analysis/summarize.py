@@ -29,6 +29,11 @@ to ``<results>/level4/analysis/``:
                         that did not end within the token budget, answers that ended with an equation that does
                         not hold and answers that ended with consistent equations, with the score that would
                         result if every answer cut by the budget were correct;
+* ``kl_sensitivity.csv``  for each weight-space factor, the 95% bootstrap interval of the matched logit-space
+                        factor over the items on which the divergence is measured, and the paired difference in
+                        own-task score at the two ends of that interval;
+* ``loss_curves.csv``   validation loss, and training loss where it was recorded, of every fully trained adapter
+                        along the optimizer steps (from ``train_log.json``), with the steps of the checkpoints;
 * ``throughput.csv``    median decoding throughput per configuration and batch size (``scripts/throughput.py``),
                         with its ratio to the adapter as trained;
 * ``fig_task_curves__<model>.pdf``, ``fig_task_frontier__<model>.pdf``, ``fig_task_truncated.pdf``;
@@ -233,6 +238,87 @@ def equal_divergence(data, kl, rng):
             rows.append(dict(model=model, task=task, seed=seed, factor_weight=lam_w, kl=target, factor_logit=lam_l,
                              score_weight=ww.loc[items, lam_w].mean(), score_logit=sl.mean(), weight_minus_logit=m,
                              diff_lo=lo, diff_hi=hi_, note=''))
+    return pd.DataFrame(rows)
+
+
+def _score_diff(ww, wl, x, lam_w, lam_l):
+    """Return the mean paired difference in own-task score between the weight-space factor ``lam_w`` and the
+    logit-space factor ``lam_l``, the latter interpolated item by item between its neighbors on the grid ``x``."""
+    hi = int(np.searchsorted(x, lam_l)); hi = min(max(hi, 1), len(x) - 1)
+    a, b = x[hi - 1], x[hi]
+    t = 0.0 if b == a else (lam_l - a) / (b - a)
+    items = ww.index.intersection(wl.index)
+    sl = (1 - t) * wl.loc[items, a] + t * wl.loc[items, b]
+    return float((ww.loc[items, lam_w] - sl).dropna().mean())
+
+
+def kl_sensitivity(data, rng):
+    """Measure the sensitivity of the matched logit-space factor to the items on which the divergence is measured.
+
+    The items are resampled with replacement, the same draw being applied to both forms, and the matched factor is
+    recomputed for each draw as in ``equal_divergence``. The paired difference in own-task score is then evaluated
+    at the two ends of the 95% interval of the matched factor.
+    """
+    rows = []
+    for (model, task, seed, ckpt), rec in data.items():
+        if ckpt != 100 or 'kl' not in rec or 'own' not in rec:
+            continue
+        k, own = rec['kl'], rec['own']
+        kl_l, kl_w = k[k.form == 'logit'], k[k.form == 'weight']
+        wl, ww = _wide(own[own.form == 'logit']), _wide(own[own.form == 'weight'])
+        if kl_l.empty or kl_w.empty or wl.empty or ww.empty:
+            continue
+        pl = kl_l.pivot_table(index='item', columns='factor', values='kl_sum', aggfunc='first')
+        pw = kl_w.pivot_table(index='item', columns='factor', values='kl_sum', aggfunc='first')
+        items = pl.index.intersection(pw.index).sort_values()
+        nl = kl_l.groupby('item').n_tok.first().loc[items].to_numpy(float)
+        nw = kl_w.groupby('item').n_tok.first().loc[items].to_numpy(float)
+        al, aw, gl, gw = pl.loc[items].to_numpy(float), pw.loc[items].to_numpy(float), pl.columns.to_numpy(float), list(pw.columns)
+        n = len(items)
+        idx = rng.integers(0, n, (B, n))
+        bl = al[idx].sum(1) / nl[idx].sum(1)[:, None]
+        bw = aw[idx].sum(1) / nw[idx].sum(1)[:, None]
+        full_l, full_w = al.sum(0) / nl.sum(), aw.sum(0) / nw.sum()
+
+        def match(x, y, target):
+            return float(np.interp(target, y, x)) if np.all(np.diff(y) > 0) and y.min() <= target <= y.max() else np.nan
+
+        for j, lam_w in enumerate(gw):
+            if lam_w in (0.0, 1.0) or lam_w not in ww.columns:
+                continue
+            seg = ((gl < 1) if lam_w < 1 else (gl >= 1)) | (gl == 1)
+            x = gl[seg]
+            lam = match(x, full_l[seg], full_w[j])
+            if np.isnan(lam):
+                continue
+            draws = np.array([match(x, bl[b, seg], bw[b, j]) for b in range(B)])
+            ok = ~np.isnan(draws)
+            lo, hi = (np.percentile(draws[ok], [2.5, 97.5]) if ok.any() else (np.nan, np.nan))
+            r = dict(model=model, task=task, seed=seed, factor_weight=lam_w, items=n, factor_logit=lam, boot_lo=lo,
+                     boot_hi=hi, boot_sd=float(draws[ok].std()) if ok.any() else np.nan, boot_failed=int((~ok).sum()),
+                     diff=_score_diff(ww, wl, x, lam_w, lam))
+            for name, v in (('diff_at_lo', lo), ('diff_at_hi', hi)):
+                r[name] = _score_diff(ww, wl, x, lam_w, v) if np.isfinite(v) else np.nan
+            rows.append(r)
+    return pd.DataFrame(rows)
+
+
+def losses(adapters):
+    """Return the validation loss, and the training loss where it was recorded, of every fully trained adapter along
+    the optimizer steps, as written to ``train_log.json`` by ``scripts/train_task_chat.py``."""
+    rows = []
+    for d in sorted(glob.glob(os.path.join(adapters, '*'))):
+        m, f = NAME.match(os.path.basename(d)), os.path.join(d, 'train_log.json')
+        if not m or m['ckpt'] or not os.path.exists(f):
+            continue
+        with open(f) as fh:
+            j = json.load(fh)
+        steps, args = j['steps'], j.get('args', {})
+        at = {max(1, round(fr * steps)): int(round(100 * fr)) for fr in args.get('ckpt_fracs', [])}
+        for kind, key in (('validation', 'val_loss'), ('training', 'train_loss')):
+            for step, v in j.get(key, []):
+                rows.append(dict(model=m['model'], task=m['task'], seed=int(m['seed']), rank=args.get('r'), steps=steps,
+                                 kind=kind, step=int(step), loss=v, checkpoint=at.get(int(step), np.nan)))
     return pd.DataFrame(rows)
 
 
@@ -537,15 +623,17 @@ def main():
     if not data:
         raise SystemExit(f'no scores under {root}/scores')
     # An independent random stream is assigned to each analysis.
-    r_cv, r_cr, r_eq, r_am, r_pl, r_ge = (np.random.default_rng([a.seed, i]) for i in range(6))
+    r_cv, r_cr, r_eq, r_am, r_pl, r_ge, r_ks = (np.random.default_rng([a.seed, i]) for i in range(7))
     cv = curves(data, r_cv); cr = cross(data, r_cr); be = bench(os.path.join(root, 'bench'))
     fr = frontier(cv, cr, be); kl = kl_table(data); eq = equal_divergence(data, kl, r_eq)
     at = attenuation(cv); am = amplification(data, r_am); tr = truncated(cv); sd = seeds(cv)
     pl = plausibility(os.path.join(root, 'scores'), r_pl); th = throughput(os.path.join(root, 'throughput'))
     ge = gsm8k_errors(os.path.join(root, 'scores'), r_ge)
+    ks = kl_sensitivity(data, r_ks); ls = losses(os.path.join(root, 'adapters'))
     for name, df in (('curves', cv), ('curves_seeds', sd), ('cross', cr), ('bench', be), ('frontier', fr), ('kl', kl),
                      ('equal_divergence', eq), ('attenuation', at), ('amplification', am), ('truncated', tr),
-                     ('plausibility', pl), ('throughput', th), ('gsm8k_errors', ge)):
+                     ('plausibility', pl), ('throughput', th), ('gsm8k_errors', ge), ('kl_sensitivity', ks),
+                     ('loss_curves', ls)):
         if df is None or df.empty:
             print(f'{name}: no input yet, skipped'); continue
         df.to_csv(os.path.join(out, f'{name}.csv'), index=False)

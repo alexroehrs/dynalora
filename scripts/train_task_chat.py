@@ -13,7 +13,8 @@ Outputs, under ``<adapters_dir>/<model tag>__<task>__s<seed>/`` (peft format):
 
 * the adapter after the last step (no early stopping, so that a truncated run is a prefix of the full one);
 * ``train_log.json``: arguments, number of examples, truncated inputs, steps, the validation loss before
-  training and at every ``eval_every`` steps, and the elapsed time. Its presence marks the run as finished.
+  training and at every ``eval_every`` steps, the mean training loss between those records, and the elapsed
+  time. Its presence marks the run as finished.
 
 ``--ckpt_fracs 0.1 0.2 0.4`` also saves the adapter at those fractions of the optimizer steps, to
 ``<adapters_dir>/<model tag>__<task>__s<seed>__ckpt<pct>/`` (each with its own ``train_log.json``).
@@ -156,21 +157,25 @@ def main():
     def save(path, step):
         model.save_pretrained(path); tok.save_pretrained(path)
         with open(os.path.join(path, 'train_log.json'), 'w') as f:
-            json.dump({**info, 'saved_at_step': step, 'val_loss': history, 'seconds': round(time.time() - t0, 1)},
+            json.dump({**info, 'saved_at_step': step, 'val_loss': history, 'train_loss': train_history,
+                       'seconds': round(time.time() - t0, 1)},
                       f, indent=2)
 
-    step = 0; model.train()
+    # The training loss is recorded as its mean over the batches since the previous record, with dropout active.
+    step = 0; model.train(); train_history = []; run_sum, run_n = 0.0, 0
     for ep in range(a.epochs):
         for i, b in enumerate(tr):
             b = {k: v.to(device) for k, v in b.items()}
             with torch.autocast(device_type='cuda', dtype=amp_dtype, enabled=(device == 'cuda')):
                 loss = model(**b).loss / a.grad_accum
             loss.backward()
+            run_sum += loss.item() * a.grad_accum; run_n += 1
             if (i + 1) % a.grad_accum == 0 or (i + 1) == len(tr):
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 0.3)
                 opt.step(); opt.zero_grad(); sch.step(); step += 1
                 if step % a.eval_every == 0 or step in ckpt_at or step == steps:
                     history.append((step, val_loss(model, va, device, amp_dtype)))
+                    train_history.append((step, run_sum / max(run_n, 1))); run_sum, run_n = 0.0, 0
                     log(f'epoch {ep + 1} step {step}/{steps} val_loss {history[-1][1]:.4f}')
                 if step in ckpt_at and step < steps:
                     save(os.path.join(a.adapters_dir, adapter_name(mtag, a.task, a.seed, ckpt_at[step])), step)

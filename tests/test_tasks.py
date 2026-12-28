@@ -194,6 +194,8 @@ def test_train_and_eval_scripts(tmp_path):
         name = f'tiny-chat-gpt2__{task}__s42'
         log = json.load(open(os.path.join(ad, name, 'train_log.json')))
         assert log['steps'] == 10 and log['saved_at_step'] == 10 and log['val_loss'][0][0] == 0
+        assert [x[0] for x in log['train_loss']] == [x[0] for x in log['val_loss'][1:]]
+        assert all(x[1] > 0 for x in log['train_loss'])
         ck = json.load(open(os.path.join(ad, name + '__ckpt40', 'train_log.json')))
         assert ck['saved_at_step'] == 4
         assert 'skipped' in _run('scripts/train_task_chat.py', '--model', 'x', '--task', task, '--adapters_dir', ad,
@@ -334,10 +336,24 @@ def test_analysis_on_synthetic_scores(tmp_path):
     with open(d / 'own__weight__outputs.jsonl', 'w') as f:
         for r_ in g.itertuples():
             f.write(json.dumps({'factor': r_.factor, 'item': r_.item, 'text': r_.text}) + '\n')
+    # A training log with the validation loss, the training loss and one checkpoint at 20% of the steps.
+    ad = tmp_path / 'level4' / 'adapters' / 'm__pubmedqa__s42'; ad.mkdir(parents=True)
+    with open(ad / 'train_log.json', 'w') as f:
+        json.dump({'args': {'r': 8, 'ckpt_fracs': [0.2]}, 'steps': 10, 'saved_at_step': 10,
+                   'val_loss': [[0, 2.0], [2, 1.2], [10, 1.0]], 'train_loss': [[2, 1.5], [10, 1.1]]}, f)
     r = subprocess.run([sys.executable, 'scripts/analysis/summarize.py', '--results', str(tmp_path)],
                        capture_output=True, text=True, cwd=ROOT)
     assert r.returncode == 0, r.stderr[-2000:]
     out = tmp_path / 'level4' / 'analysis'
+    lc = pd.read_csv(out / 'loss_curves.csv')
+    assert len(lc) == 5 and set(lc.kind) == {'validation', 'training'}
+    assert lc[(lc.kind == 'validation') & (lc.step == 2)].checkpoint.iloc[0] == 20
+    # Every item carries the same divergence, so that resampling the items leaves the matched factor unchanged.
+    ks = pd.read_csv(out / 'kl_sensitivity.csv')
+    row = ks[(ks.factor_weight == 2) & (ks.seed == 42)].iloc[0]
+    assert row.factor_logit == pytest.approx(1 + 2.5 / 4.5, abs=1e-6) and row['items'] == 10 and row.boot_failed == 0
+    assert row.boot_lo == pytest.approx(row.factor_logit) and row.boot_hi == pytest.approx(row.factor_logit)
+    assert row.diff_at_lo == pytest.approx(row['diff']) and row.diff_at_hi == pytest.approx(row['diff'])
     ge = pd.read_csv(out / 'gsm8k_errors.csv').set_index('factor')
     assert (ge.loc[2.0, ['lost', 'not_ended', 'inconsistent', 'consistent', 'gained']] == [10, 3, 4, 3, 0]).all()
     assert ge.loc[2.0, 'score'] == pytest.approx(0.5) and ge.loc[2.0, 'bound'] == pytest.approx(0.65)

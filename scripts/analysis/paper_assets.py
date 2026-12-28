@@ -646,6 +646,64 @@ N['eqdiv_by_width'] = {k: _eqstats(x) for k, x in (('0.05', e[e.width.round(3) =
 out2 = e[e.d.abs() > 2]
 N['eqdiv_outside2'] = dict(n=len(out2), above_one=int((out2.factor_weight > 1).sum()), by_task=out2.task.value_counts().to_dict())
 
+# ---- Sensitivity of the matched factor to the items on which the divergence is measured -------------------------
+ks = _opt('kl_sensitivity')
+if ks is not None:
+    w = ks.boot_hi - ks.boot_lo
+    d_lo, d_hi, d = 100 * ks.diff_at_lo, 100 * ks.diff_at_hi, 100 * ks['diff']
+    shift = pd.concat([(d_lo - d).abs(), (d_hi - d).abs()], axis=1).max(axis=1)
+    N['kl_sensitivity'] = dict(n=len(ks), items=sorted(int(x) for x in ks['items'].unique()),
+                               width_median=round(float(w.median()), 3), width_p90=round(float(w.quantile(0.9)), 3),
+                               width_max=round(float(w.max()), 3), failed_draws=int(ks.boot_failed.sum()),
+                               score_shift_median=round(float(shift.median()), 2), score_shift_max=round(float(shift.max()), 1),
+                               within2=int((d.abs() <= 2).sum()),
+                               within2_at_both_ends=int(((d_lo.abs() <= 2) & (d_hi.abs() <= 2)).sum()),
+                               outside2_at_both_ends=int(((d_lo.abs() > 2) & (d_hi.abs() > 2)).sum()),
+                               width_by_factor={f'{k:g}': round(float(v), 3) for k, v in w.groupby(ks.factor_weight).median().items()},
+                               widest=[(r.model, r.task, int(r.seed), r.factor_weight, round(r.factor_logit, 2), round(r.boot_lo, 2),
+                                        round(r.boot_hi, 2)) for r in ks.assign(w=w).sort_values('w').tail(3).itertuples()])
+
+
+# ---- Validation loss along training (appendix) --------------------------------------------------------------------
+def fig_loss(lc):
+    fig, axes = plt.subplots(1, 4, figsize=(7.0, 1.9))
+    for c, t in enumerate(TASKS):
+        ax = axes[c]
+        for model, color, style, lab in ((Q, '#2a78d6', '-', 'Qwen2.5-7B'), (P, '#eb6834', '--', 'Phi-4-mini')):
+            g = lc[(lc.model == model) & (lc.task == t) & (lc.step > 0)]
+            for i, (_, h) in enumerate(g[g.kind == 'validation'].groupby('seed')):
+                h = h.sort_values('step')
+                ax.plot(h.step, h.loss, color=color, ls=style, lw=1.0, label=lab if i == 0 else None)
+                ck = h[h.checkpoint.notna()]
+                ax.plot(ck.step, ck.loss, ls='', marker='o', ms=2.6, color=color)
+            for _, h in g[g.kind == 'training'].groupby('seed'):
+                h = h.sort_values('step')
+                ax.plot(h.step, h.loss, color=color, ls=':', lw=0.7, alpha=0.7)
+        ax.set_title(TL[t]); ax.set_xlabel('Optimizer step')
+        if c == 0:
+            ax.set_ylabel('Validation loss')
+    h, l = axes[0].get_legend_handles_labels()
+    fig.legend(h, l, frameon=False, loc='upper center', ncol=2)
+    fig.tight_layout(rect=(0, 0, 1, 0.9)); fig.savefig(os.path.join(OUT, 'images', 'fig_loss.pdf')); plt.close(fig)
+
+
+lc = _opt('loss_curves')
+if lc is not None:
+    lc = lc[lc.model.isin([Q, P])]
+    fig_loss(lc)
+    v = lc[lc.kind == 'validation']
+    info = {}
+    for (model, task, seed), h in v.groupby(['model', 'task', 'seed']):
+        h = h.sort_values('step'); first, last = h.loss.iloc[0], h.loss.iloc[-1]
+        r = dict(start=round(float(first), 3), final=round(float(last), 3), last_change=round(float(last - h.loss.iloc[-2]), 4),
+                 last_interval=int(h.step.iloc[-1] - h.step.iloc[-2]))
+        for x in h[h.checkpoint.notna()].itertuples():
+            r[f'share_at_{int(x.checkpoint)}'] = round(float(100 * (first - x.loss) / (first - last)), 1)
+        info[f'{model}|{task}|s{seed}'] = r
+    N['loss'] = info
+    N['loss_last_change_max'] = round(max(abs(r['last_change']) for r in info.values()), 4)
+    N['loss_training_recorded'] = sorted(f'{m}|{t}|s{s}' for (m, t, s), _ in lc[lc.kind == 'training'].groupby(['model', 'task', 'seed']))
+
 # ---- share of each answer among the gold labels and the predictions of the base model (multiple choice) ---------
 for model in (Q, P):
     for t in ('pubmedqa', 'yelp5'):
