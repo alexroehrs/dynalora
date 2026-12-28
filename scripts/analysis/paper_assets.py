@@ -593,6 +593,59 @@ e['width'] = widths
 N['eqdiv_interval_width'] = {f'{w:g}': int(c) for w, c in e.width.round(3).value_counts().sort_index().items()}
 N['eqdiv_logit_grid'] = sorted(float(x) for x in kl[(kl.model == Q) & (kl.form == 'logit') & (kl.seed == 42) & (kl.task == 'samsum')].factor.unique())
 
+
+# ---- Agreement at equal divergence by range of the weight-space factor and by width of the grid interval -----------
+def eq_summary_table(e):
+    """Return the summary of the comparisons at equal divergence.
+
+    The rows of the first block partition the comparisons by the weight-space factor, and those of the second block
+    by the width of the logit-space grid interval in which the matched factor is interpolated.
+    """
+    def row(label, x):
+        s = _eqstats(x)
+        return (f'{label} & {s["n"]} & {s["within2"]} & {s["median_abs"]:.2f} & {s["max_abs"]:.1f} & '
+                f'{s["ci_within2"]} & {s["significant"]} \\\\')
+
+    w = e.factor_weight
+    rows = [row('$\\lambda_w$ from 0.05 to 0.25', e[w <= 0.25]),
+            row('$\\lambda_w$ from 0.5 to 1.25', e[(w > 0.25) & (w <= 1.25)]),
+            row('$\\lambda_w$ of 1.5 and 2', e[(w > 1.25) & (w <= 2)]),
+            row('$\\lambda_w$ of 3', e[w > 2]),
+            r'\midrule',
+            row('Grid interval of 0.05', e[e.width.round(3) == 0.05]),
+            row('Grid interval of 0.1', e[e.width.round(3) == 0.1]),
+            row('Grid interval of 0.25 or more', e[e.width.round(3) >= 0.25]),
+            r'\midrule',
+            row('All comparisons', e)]
+    return (r"""\begin{table}[!t]
+\centering
+\caption{Agreement of the two forms at equal divergence, by weight-space factor and by grid interval.}
+\label{tab:eqdiv-summary}
+\setlength{\tabcolsep}{3.2pt}
+\fontsize{7.5}{9.2}\selectfont
+\begin{tabular}{l cc cc cc}
+\toprule
+& & \textbf{Within} & \multicolumn{2}{c}{\textbf{Difference}} & \textbf{Interval} & \\
+\cmidrule(lr){4-5}
+Comparisons & $n$ & \textbf{2} & Median & Largest & \textbf{within 2} & Signif. \\
+\midrule
+%s
+\bottomrule
+\end{tabular}
+\end{table}
+""" % '\n'.join(rows))
+
+
+write('tab_eqdiv_summary.tex', eq_summary_table(e))
+N['eqdiv_by_factor'] = {k: _eqstats(x) for k, x in (('0.05-0.25', e[e.factor_weight <= 0.25]),
+                                                    ('0.5-1.25', e[(e.factor_weight > 0.25) & (e.factor_weight <= 1.25)]),
+                                                    ('1.5-2', e[(e.factor_weight > 1.25) & (e.factor_weight <= 2)]),
+                                                    ('3', e[e.factor_weight > 2]))}
+N['eqdiv_by_width'] = {k: _eqstats(x) for k, x in (('0.05', e[e.width.round(3) == 0.05]), ('0.1', e[e.width.round(3) == 0.1]),
+                                                   ('0.25+', e[e.width.round(3) >= 0.25]))}
+out2 = e[e.d.abs() > 2]
+N['eqdiv_outside2'] = dict(n=len(out2), above_one=int((out2.factor_weight > 1).sum()), by_task=out2.task.value_counts().to_dict())
+
 # ---- share of each answer among the gold labels and the predictions of the base model (multiple choice) ---------
 for model in (Q, P):
     for t in ('pubmedqa', 'yelp5'):
