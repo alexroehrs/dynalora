@@ -25,6 +25,10 @@ to ``<results>/level4/analysis/``:
 * ``plausibility.csv``  logit-space amplification with the plausibility constraint
                         (``scripts/eval_plausibility.py``): change of the own-task score from factor 1 and from
                         the unconstrained point of the same factor, with paired bootstrap intervals;
+* ``gsm8k_errors.csv``  GSM8K answers that are correct at factor 1 and wrong at another factor, split into answers
+                        that did not end within the token budget, answers that ended with an equation that does
+                        not hold and answers that ended with consistent equations, with the score that would
+                        result if every answer cut by the budget were correct;
 * ``throughput.csv``    median decoding throughput per configuration and batch size (``scripts/throughput.py``),
                         with its ratio to the adapter as trained;
 * ``fig_task_curves__<model>.pdf``, ``fig_task_frontier__<model>.pdf``, ``fig_task_truncated.pdf``;
@@ -39,6 +43,7 @@ Usage: python scripts/analysis/summarize.py [--results DIR]
 """
 import argparse
 import glob
+import json
 import os
 import re
 import sys
@@ -445,6 +450,60 @@ def plausibility(scores, rng):
     return pd.DataFrame(rows)
 
 
+def _texts(d, form):
+    """{(factor, item): generated answer} of one form; answers regenerated with a larger budget come last."""
+    out = {}
+    for name in (f'own__{form}__outputs.jsonl', f'own__{form}__ext_outputs.jsonl'):
+        p = os.path.join(d, name)
+        if os.path.exists(p):
+            with open(p) as f:
+                for line in f:
+                    o = json.loads(line)
+                    out[(float(o['factor']), str(o['item']))] = o['text']
+    return out
+
+
+def gsm8k_errors(scores, rng):
+    """GSM8K items lost from factor 1 at every other factor, by kind of failure, and the bound of truncation."""
+    rows = []
+    for d in sorted(glob.glob(os.path.join(scores, '*'))):
+        m = NAME.match(os.path.basename(d))
+        if not m or m['task'] != 'gsm8k':
+            continue
+        for form in ('logit', 'weight'):
+            p = os.path.join(d, f'own__{form}.csv')
+            if not os.path.exists(p):
+                continue
+            df = _with_ext(p).drop_duplicates(['factor', 'item'])
+            txt = _texts(d, form)
+            sc = df.pivot(index='item', columns='factor', values='score')
+            en = df.pivot(index='item', columns='factor', values='ended').astype(float)
+            if 1.0 not in sc:
+                continue
+            for f in sc.columns:
+                if f == 1.0:
+                    continue
+                ok = sc[[1.0, f]].dropna().index
+                s1, sf, ef = sc.loc[ok, 1.0], sc.loc[ok, f], en.loc[ok, f] > 0
+                lost = ok[(s1 == 1) & (sf == 0)]
+                kinds = dict(not_ended=0, inconsistent=0, consistent=0, no_text=0)
+                for it in lost:
+                    if not ef[it]:
+                        kinds['not_ended'] += 1
+                    elif (float(f), str(it)) not in txt:
+                        kinds['no_text'] += 1
+                    else:
+                        kinds['inconsistent' if T.equation_errors(txt[(float(f), str(it))])[1] else 'consistent'] += 1
+                bound = np.maximum(sf, (~ef).astype(float))
+                dm, dlo, dhi = ci(sf - s1, rng)
+                bm, blo, bhi = ci(bound - s1, rng)
+                rows.append(dict(model=m['model'], seed=int(m['seed']), ckpt=int(m['ckpt'] or 100), form=form, factor=f,
+                                 n=len(ok), at_one=s1.mean(), score=sf.mean(), ended=ef.mean(), delta=dm, delta_lo=dlo,
+                                 delta_hi=dhi, lost=len(lost), gained=int(((s1 == 0) & (sf == 1)).sum()), **kinds,
+                                 bound=bound.mean(), bound_delta=bm, bound_delta_lo=blo, bound_delta_hi=bhi))
+    return pd.DataFrame(rows)
+
+
 def throughput(tdir):
     """Median tokens per second by model, configuration and batch size, and its ratio to the adapter."""
     fs = sorted(glob.glob(os.path.join(tdir, '*.csv')))
@@ -468,14 +527,15 @@ def main():
     data = load(os.path.join(root, 'scores'))
     if not data:
         raise SystemExit(f'no scores under {root}/scores')
-    r_cv, r_cr, r_eq, r_am, r_pl = (np.random.default_rng([a.seed, i]) for i in range(5))   # one stream per analysis
+    r_cv, r_cr, r_eq, r_am, r_pl, r_ge = (np.random.default_rng([a.seed, i]) for i in range(6))   # one stream per analysis
     cv = curves(data, r_cv); cr = cross(data, r_cr); be = bench(os.path.join(root, 'bench'))
     fr = frontier(cv, cr, be); kl = kl_table(data); eq = equal_divergence(data, kl, r_eq)
     at = attenuation(cv); am = amplification(data, r_am); tr = truncated(cv); sd = seeds(cv)
     pl = plausibility(os.path.join(root, 'scores'), r_pl); th = throughput(os.path.join(root, 'throughput'))
+    ge = gsm8k_errors(os.path.join(root, 'scores'), r_ge)
     for name, df in (('curves', cv), ('curves_seeds', sd), ('cross', cr), ('bench', be), ('frontier', fr), ('kl', kl),
                      ('equal_divergence', eq), ('attenuation', at), ('amplification', am), ('truncated', tr),
-                     ('plausibility', pl), ('throughput', th)):
+                     ('plausibility', pl), ('throughput', th), ('gsm8k_errors', ge)):
         if df is None or df.empty:
             print(f'{name}: no input yet, skipped'); continue
         df.to_csv(os.path.join(out, f'{name}.csv'), index=False)

@@ -50,6 +50,14 @@ def test_numbers_and_gsm8k():
     assert T.score_output('gsm8k', 'work\n#### 6', 'w\n#### 5')['em'] == 0.0
 
 
+def test_equation_errors():
+    assert T.equation_errors('3000-1000=$2000 so 2000*.1=$200') == (2, 0)
+    assert T.equation_errors('The total is 50+120*12 = 1440') == (1, 1)          # precedence: 1490
+    assert T.equation_errors('52/12=4.33, 10 x $6.50 = $65 and 1,200/3=400') == (3, 0)
+    assert T.equation_errors('4+3=8 feet and 2*3=6') == (2, 1)
+    assert T.equation_errors('no equation here, 5/0=1') == (0, 0)
+
+
 def test_rouge_f1_and_repetition():
     r = T.score_output('samsum', 'the cat sat', 'the cat sat')
     assert r['rougeL'] == pytest.approx(1.0) and r['rouge2'] == pytest.approx(1.0)
@@ -308,11 +316,29 @@ def test_analysis_on_synthetic_scores(tmp_path):
                                         kl_sum=2 * lam ** 2 * (1.0 if form == 'weight' else 1.5))
                                    for lam in p_own for it in items[:10]])
                 kl.to_csv(d / f'kl__{form}.csv', index=False)
+    d = root / 'm__gsm8k__s42'; d.mkdir()
+    g = []                 # items 0-9 right everywhere; at factor 2: 10-12 cut, 13-16 wrong equation, 17-19 consistent
+    for lam in (0.0, 1.0, 2.0):
+        for k, it in enumerate(items[:20]):
+            wrong = lam == 2.0 and k >= 10
+            g.append(dict(task='gsm8k', form='weight', factor=lam, item=it, pred='1', gold='1', em=float(not wrong),
+                          score=float(not wrong), n_tokens=320 if wrong and k < 13 else 20, ended=not (wrong and k < 13),
+                          rep2=0.1, text='2+2=5 #### 5' if wrong and 13 <= k < 17 else '2+2=4 #### 4'))
+    g = pd.DataFrame(g)
+    g.drop(columns='text').to_csv(d / 'own__weight.csv', index=False)
+    with open(d / 'own__weight__outputs.jsonl', 'w') as f:
+        for r_ in g.itertuples():
+            f.write(json.dumps({'factor': r_.factor, 'item': r_.item, 'text': r_.text}) + '\n')
     r = subprocess.run([sys.executable, 'scripts/analysis/summarize.py', '--results', str(tmp_path)],
                        capture_output=True, text=True, cwd=ROOT)
     assert r.returncode == 0, r.stderr[-2000:]
     out = tmp_path / 'level4' / 'analysis'
+    ge = pd.read_csv(out / 'gsm8k_errors.csv').set_index('factor')
+    assert (ge.loc[2.0, ['lost', 'not_ended', 'inconsistent', 'consistent', 'gained']] == [10, 3, 4, 3, 0]).all()
+    assert ge.loc[2.0, 'score'] == pytest.approx(0.5) and ge.loc[2.0, 'bound'] == pytest.approx(0.65)
+    assert ge.loc[0.0, 'lost'] == 0
     cv = pd.read_csv(out / 'curves.csv')
+    cv = cv[cv.task == 'pubmedqa']
     assert len(cv) == 3 * 2 * 4 and cv.ci_lo.le(cv.score).all() and cv.score.le(cv.ci_hi).all()
     assert pd.read_csv(out / 'curves_seeds.csv').n_seeds.max() == 2
     fr = pd.read_csv(out / 'frontier.csv')

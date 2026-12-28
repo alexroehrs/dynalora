@@ -251,6 +251,51 @@ def gsm8k_gold(answer):
     return normalize_number(answer.split('####')[-1])
 
 
+_EQ = re.compile(r'((?:\d[\d,]*\.?\d*|\.\d+)(?:\s*[-+*/x×]\s*\$?(?:\d[\d,]*\.?\d*|\.\d+))+)\s*=\s*\$?(-?(?:\d[\d,]*\.?\d*|\.\d+))')
+_TOK = re.compile(r'\d+\.?\d*|\.\d+|[-+*/]')
+
+
+def _arith(expr):
+    """Value of a chain of numbers joined by + - * / with the usual precedence; None when it cannot be evaluated."""
+    tok = _TOK.findall(expr.replace(',', '').replace('$', '').replace('x', '*').replace('×', '*'))
+    if len(tok) % 2 == 0:
+        return None
+    terms, ops = [float(tok[0])], []
+    for op, num in zip(tok[1::2], tok[2::2]):
+        v = float(num)
+        if op == '*':
+            terms[-1] *= v
+        elif op == '/':
+            if v == 0:
+                return None
+            terms[-1] /= v
+        else:
+            ops.append(op); terms.append(v)
+    out = terms[0]
+    for op, v in zip(ops, terms[1:]):
+        out = out + v if op == '+' else out - v
+    return out
+
+
+def equation_errors(text):
+    """(number of equations ``a op b ... = c`` written in a worked solution, number of them that do not hold).
+
+    An equation holds when its right-hand side equals the left-hand side rounded or truncated to the decimals
+    shown. Equations with percent signs, units between the operands or words are not matched, so the count is
+    a heuristic lower bound on the arithmetic slips of an answer."""
+    n = bad = 0
+    for lhs, rhs in _EQ.findall(text):
+        v = _arith(lhs)
+        r = rhs.replace(',', '').rstrip('.')
+        if v is None or not r or r == '-':
+            continue
+        d = len(r.split('.')[1]) if '.' in r else 0
+        diff = abs(v - float(r))
+        n += 1
+        bad += not (diff <= 0.5 * 10 ** -d + 1e-9 or (d >= 1 and diff < 10 ** -d))
+    return n, bad
+
+
 _SCORER = None
 
 

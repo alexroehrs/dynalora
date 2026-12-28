@@ -423,6 +423,53 @@ g = full[(full.task == 'gsm8k') & (full.seed == 42) & (full.factor == 0) & (full
 N['gsm8k_base_ended'] = {m: round(100 * float(x), 1) for m, x in zip(g.model, g.ended)}
 
 
+# ---- GSM8K answers lost under amplification, by kind of failure (when the analysis table exists) ---------------
+def gsm8k_errors_table(ge):
+    rows = []
+    for model in (Q, P):
+        for form in ('logit', 'weight'):
+            g = ge[(ge.model == model) & (ge.seed == 42) & (ge.ckpt == 100) & (ge.form == form)].set_index('factor')
+            for f in (1.5, 2.0, 3.0):
+                if f not in g.index:
+                    continue
+                r = g.loc[f]
+                rows.append(f'{"Qwen2.5-7B" if model == Q else "Phi-4-mini"} & {form.capitalize()} & {f:g} & {100 * r.at_one:.1f} & '
+                            f'{100 * r.score:.1f} & {100 * r.ended:.0f} & {int(r.lost)} & {int(r.not_ended)} & '
+                            f'{int(r.inconsistent)} & {int(r.consistent)} & {100 * r.bound:.1f} \\\\')
+        if model == Q:
+            rows.append(r'\midrule')
+    return (r"""\begin{table*}[!t]
+\centering
+\caption{GSM8K answers correct at factor 1 and wrong under amplification, by kind of failure (seed 42).}
+\label{tab:gsm8k-errors}
+\setlength{\tabcolsep}{5.0pt}
+\fontsize{7.5}{9.2}\selectfont
+\begin{tabular}{llc ccc c ccc c}
+\toprule
+& & & \multicolumn{3}{c}{\textbf{Score and ending (\%%)}} & & \multicolumn{3}{c}{\textbf{Lost answers by kind}} & \\
+\cmidrule(lr){4-6}\cmidrule(lr){8-10}
+Model & Form & Factor & At 1 & Score & Ended & Lost & Cut & Wrong equation & Consistent & Bound (\%%) \\
+\midrule
+%s
+\bottomrule
+\end{tabular}
+\end{table*}
+""" % '\n'.join(rows))
+
+
+if os.path.exists(f'{A}/gsm8k_errors.csv'):
+    ge = pd.read_csv(f'{A}/gsm8k_errors.csv')
+    write('tab_gsm8k_errors.tex', gsm8k_errors_table(ge))
+    g = ge[(ge.ckpt == 100) & (ge.factor > 1)]
+    N['gsm8k_errors'] = {f'{m}|s{s}|{fo}|{f:g}': dict(at_one=round(100 * a1, 1), score=round(100 * sc, 1), ended=round(100 * e, 1),
+                                                       lost=int(lo), gained=int(ga), cut=int(ne), wrong_equation=int(inc),
+                                                       consistent=int(co), bound=round(100 * b, 1),
+                                                       bound_delta=(round(100 * bd, 1), round(100 * bl, 1), round(100 * bh, 1)))
+                         for m, s, fo, f, a1, sc, e, lo, ga, ne, inc, co, b, bd, bl, bh in zip(
+                             g.model, g.seed, g.form, g.factor, g.at_one, g.score, g.ended, g.lost, g.gained, g.not_ended,
+                             g.inconsistent, g.consistent, g.bound, g.bound_delta, g.bound_delta_lo, g.bound_delta_hi)}
+
+
 # ---- plausibility constraint and throughput (when their analysis tables exist) --------------------------------
 def _opt(name):
     f = f'{A}/{name}.csv'
