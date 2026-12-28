@@ -43,7 +43,8 @@ def _sync():
 
 
 def measure(tm, ctx, form, lam, bs, new_tokens, plausibility=0.0):
-    """(seconds, tokens, peak GPU memory in GB) of one greedy decoding of ``ctx`` in batches of ``bs``."""
+    """Return the elapsed seconds, the number of tokens and the peak GPU memory in GB of one greedy decoding of
+    ``ctx`` in batches of ``bs``."""
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
     stats = {}
@@ -87,13 +88,15 @@ def main():
                ('weight_merged', 'logit', 0.0, 0.0)]
     rows = []
     for name, form, lam, plaus in configs:
-        if name == 'weight_merged':          # last: merging replaces the adapted model
+        # This configuration is measured last because merging replaces the adapted model.
+        if name == 'weight_merged':
             tm.set_weight_scale(a.factor)
             tm.model = tm.model.merge_and_unload()
             tm.has_adapter, tm._lora_layers, tm._base_scaling = False, [], []
         for bs in a.batch_sizes:
             c = ctx[:bs * a.n_batches]
-            measure(tm, c[:bs], form, lam, bs, a.new_tokens, plaus)          # warm-up
+            # Warm-up pass, excluded from the measurement.
+            measure(tm, c[:bs], form, lam, bs, a.new_tokens, plaus)
             for rep in range(a.repeats):
                 dt, tokens, peak = measure(tm, c, form, lam, bs, a.new_tokens, plaus)
                 rows.append(dict(model=os.path.basename(a.model.rstrip('/')), task=a.task, config=name,

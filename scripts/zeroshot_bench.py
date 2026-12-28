@@ -113,7 +113,7 @@ def score(gen, pairs, mode, lambdas, batch_size, max_len):
 
 
 def doc_metrics(task, resp):
-    """Applies the task's own scoring to the responses of each document."""
+    """Apply the scoring of the task to the responses of each document."""
     by_doc = collections.defaultdict(list)
     for k, inst in enumerate(task.instances):
         by_doc[inst.doc_id].append((inst.idx, k, inst))

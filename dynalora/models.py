@@ -3,7 +3,7 @@ import torch
 
 
 def load_lm(name, dtype):
-    """Loads a causal language model in ``dtype``."""
+    """Load a causal language model with parameters of type ``dtype``."""
     from transformers import AutoModelForCausalLM
     try:
         return AutoModelForCausalLM.from_pretrained(name, dtype=dtype)
@@ -18,7 +18,8 @@ TARGETS = {
 
 
 def lora_targets(model_name):
-    """Attention projections that receive a LoRA module (GPT-2 names for the tiny test models)."""
+    """Return the attention projections that receive a LoRA module (GPT-2 names for the small models used in the
+    tests)."""
     return TARGETS['gpt2'] if 'gpt2' in model_name else TARGETS['default']
 
 

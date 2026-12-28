@@ -87,7 +87,8 @@ def _with_ext(path):
 
 
 def load(scores):
-    """{(model, task, seed, ckpt): {'own': df, 'cross': df, 'kl': df}} with ckpt = 100 for the final adapter."""
+    """Return the score tables indexed by (model, task, seed, ckpt), each entry holding the frames 'own', 'cross' and
+    'kl'; ckpt equals 100 for the fully trained adapter."""
     out = {}
     for d in sorted(glob.glob(os.path.join(scores, '*'))):
         m = NAME.match(os.path.basename(d))
@@ -105,7 +106,7 @@ def load(scores):
 
 
 def _wide(df):
-    """items x factors matrix of the score of one form."""
+    """Return the matrix of scores of one scaling form, with items in rows and factors in columns."""
     return df.pivot_table(index='item', columns='factor', values='score', aggfunc='first')
 
 
@@ -196,7 +197,7 @@ def kl_table(data):
 
 
 def equal_divergence(data, kl, rng):
-    """Weight-space point against the logit-space point of the same KL to the base model."""
+    """Compare each weight-space point with the logit-space point of equal KL divergence from the base model."""
     rows = []
     for (model, task, seed, ckpt), rec in data.items():
         if ckpt != 100 or 'own' not in rec or kl.empty:
@@ -213,7 +214,8 @@ def equal_divergence(data, kl, rng):
             if lam_w in (0.0, 1.0) or lam_w not in kw:
                 continue
             target = kw[lam_w]
-            seg = (gl < 1) if lam_w < 1 else (gl >= 1)          # match on the same side of the trained strength
+            # The match is sought on the same side of the trained strength.
+            seg = (gl < 1) if lam_w < 1 else (gl >= 1)
             seg = seg | (gl == 1)
             x, y = gl[seg], gk[seg]
             if not (np.all(np.diff(y) > 0) and y.min() <= target <= y.max()):
@@ -422,7 +424,7 @@ def summary(cv, fr, eq, at, am, tr, sd):
 
 
 def plausibility(scores, rng):
-    """Constrained logit-space amplification against factor 1 and against the unconstrained rule."""
+    """Compare constrained logit-space amplification with factor 1 and with the unconstrained rule at the same factor."""
     rows = []
     dt = {'gold': str, 'pred': str, 'item': str}
     for d in sorted(glob.glob(os.path.join(scores, '*'))):
@@ -511,7 +513,8 @@ def gsm8k_errors(scores, rng):
 
 
 def throughput(tdir):
-    """Median tokens per second by model, configuration and batch size, and its ratio to the adapter."""
+    """Return the median decoding throughput by model, configuration and batch size, and its ratio to that of the
+    adapter as trained."""
     fs = sorted(glob.glob(os.path.join(tdir, '*.csv')))
     if not fs:
         return pd.DataFrame()
@@ -533,7 +536,8 @@ def main():
     data = load(os.path.join(root, 'scores'))
     if not data:
         raise SystemExit(f'no scores under {root}/scores')
-    r_cv, r_cr, r_eq, r_am, r_pl, r_ge = (np.random.default_rng([a.seed, i]) for i in range(6))   # one stream per analysis
+    # An independent random stream is assigned to each analysis.
+    r_cv, r_cr, r_eq, r_am, r_pl, r_ge = (np.random.default_rng([a.seed, i]) for i in range(6))
     cv = curves(data, r_cv); cr = cross(data, r_cr); be = bench(os.path.join(root, 'bench'))
     fr = frontier(cv, cr, be); kl = kl_table(data); eq = equal_divergence(data, kl, r_eq)
     at = attenuation(cv); am = amplification(data, r_am); tr = truncated(cv); sd = seeds(cv)

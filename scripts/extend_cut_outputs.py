@@ -48,7 +48,7 @@ def _append(path, rows):
 
 
 def cut_items(df, ext, factor, budget):
-    """Items of ``factor`` whose answer did not end and that are not yet regenerated with ``budget``."""
+    """Return the items of ``factor`` whose answer was not concluded and has not yet been regenerated with ``budget``."""
     cut = df[(df.factor == factor) & (~df.ended.astype(bool))].item.astype(str).tolist()
     if ext is not None and len(ext):
         have = set(ext[(ext.factor == factor) & (ext.budget >= budget)].item.astype(str))
@@ -113,7 +113,8 @@ def main():
                 for o in outs:
                     f.write(json.dumps({'factor': lam, **o}) + '\n')
 
-    if a.adapter_dir is None:                     # the base model, once per model and task
+    # The base model is processed once per model and task.
+    if a.adapter_dir is None:
         df = _read(base_csv)
         if df is None:
             raise SystemExit(f'{base_csv} not found (run scripts/eval_task.py first)')
@@ -132,7 +133,8 @@ def main():
     own = a.adapter_task in (None, a.task)
     prefix = 'own' if own else f'cross_{a.task}'
     bext = _read(base_ext)
-    shared = {}                                   # factor 1 is the adapter in both forms
+    # Factor 1 corresponds to the adapter as trained in both forms.
+    shared = {}
     for form in ('logit', 'weight'):
         path = os.path.join(a.out_dir, f'{prefix}__{form}.csv')
         df = _read(path)

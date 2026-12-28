@@ -63,7 +63,7 @@ class TaskModel:
 
     # ---- forward ---------------------------------------------------------------------------------
     def _batch(self, seqs):
-        """Left-padded ids, attention mask and position ids of a list of token id lists."""
+        """Return the left-padded ids, the attention mask and the position ids of a list of token id lists."""
         L = max(len(s) for s in seqs)
         ids = torch.full((len(seqs), L), self.pad_id, dtype=torch.long)
         att = torch.zeros((len(seqs), L), dtype=torch.long)
@@ -80,7 +80,7 @@ class TaskModel:
         return self.model(**kw)
 
     def _tail_logits(self, ids, att, pos, adapter_on, k):
-        """Float32 logits of the last ``k`` positions."""
+        """Return the logits of the last ``k`` positions in 32-bit floating point."""
         kw = dict(input_ids=ids, attention_mask=att, position_ids=pos)
         if self._keep:
             kw['logits_to_keep'] = k
@@ -127,7 +127,8 @@ class TaskModel:
         """``{factor: [loglik of each option]}`` per item; ``options`` is a list of token id lists shared by
         all items."""
         keys = list(lambdas) if form == 'logit' else [None]
-        if all(len(o) == 1 for o in options):      # one-token options: one pass over the context serves them all
+        # When every option is a single token, one forward pass over the context yields the scores of all options.
+        if all(len(o) == 1 for o in options):
             opt = torch.tensor([o[0] for o in options], device=self.device)
             out = [None] * len(contexts)
             order = sorted(range(len(contexts)), key=lambda i: -len(contexts[i]))

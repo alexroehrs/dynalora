@@ -52,7 +52,8 @@ def test_numbers_and_gsm8k():
 
 def test_equation_errors():
     assert T.equation_errors('3000-1000=$2000 so 2000*.1=$200') == (2, 0)
-    assert T.equation_errors('The total is 50+120*12 = 1440') == (1, 1)          # the conventional precedence gives 1490
+    # The conventional operator precedence gives 1490.
+    assert T.equation_errors('The total is 50+120*12 = 1440') == (1, 1)
     assert T.equation_errors('52/12=4.33, 10 x $6.50 = $65 and 1,200/3=400') == (3, 0)
     assert T.equation_errors('4+3=8 feet and 2*3=6') == (2, 1)
     assert T.equation_errors('no equation here, 5/0=1') == (0, 0)
@@ -94,7 +95,7 @@ def test_answer_logliks_match_manual_and_batching(tm):
         for lam in lams:
             assert a[lam][0] == pytest.approx(b[lam][0], abs=2e-3)
             assert a[lam][1] == pytest.approx(b[lam][1], abs=2e-3)
-    # manual computation for the first item
+    # Manual computation for the first item.
     ids = torch.tensor([ctx[0] + ans[0]])
     with torch.no_grad():
         with tm.model.disable_adapter():
@@ -106,7 +107,8 @@ def test_answer_logliks_match_manual_and_batching(tm):
         assert one[0][lam][0] == pytest.approx(float(lp.gather(-1, tgt[:, None]).sum()), abs=2e-3)
         kl = (lp.exp() * (lp - F.log_softmax(yb[sl], -1))).sum()
         assert one[0][lam][1] == pytest.approx(float(kl), abs=2e-3)
-    assert one[0][0.0][1] == pytest.approx(0.0, abs=1e-5)       # KL of the base model to itself
+    # The KL divergence of the base model from itself is zero.
+    assert one[0][0.0][1] == pytest.approx(0.0, abs=1e-5)
 
 
 def test_forms_agree_at_zero_and_one(tm):
@@ -120,7 +122,7 @@ def test_forms_agree_at_zero_and_one(tm):
         for a, b in zip(logit, w):
             if lam in (0.0, 1.0):
                 assert a[lam][0] == pytest.approx(b[None][0], abs=2e-3)
-    # at factor 2 the two forms differ (the adapter of the fixture is not small)
+    # At factor 2 the two forms differ, since the adapter of the fixture is not small.
     tm.set_weight_scale(2.0)
     w2 = tm.answer_logliks(ctx, ans, 'weight', None, batch_size=4)
     tm.reset_weight_scale()
@@ -208,12 +210,13 @@ def test_train_and_eval_scripts(tmp_path):
             assert len(kl) == 4 * 6 and (kl[kl.factor == 0].kl_sum.abs() < 1e-4).all()
             assert (kl[kl.factor == 2].kl_sum > 0).all()
         lo, we = (pd.read_csv(os.path.join(out, f'own__{f}.csv')) for f in ('logit', 'weight'))
-        for lam in (0, 1):     # the base model and the adapter itself are the same in both forms
+        # The base model and the adapter as trained coincide in both forms.
+        for lam in (0, 1):
             a, b = lo[lo.factor == lam].reset_index(drop=True), we[we.factor == lam].reset_index(drop=True)
             assert (a.score == b.score).all() and (a.item == b.item).all()
         assert os.path.exists(os.path.join(sc, '_base', f'tiny-chat-gpt2__{task}__n12.csv'))
         assert 'skipped' in _run(*args)
-    # an adapter scored on another task, with the shared base scores
+    # An adapter is scored on another task, reusing the shared scores of the base model.
     out = os.path.join(sc, 'tiny-chat-gpt2__gsm8k__s42')
     _run('scripts/eval_task.py', '--model', 'x', '--task', 'pubmedqa', '--adapter_task', 'gsm8k', '--adapter_dir',
          os.path.join(ad, 'tiny-chat-gpt2__gsm8k__s42'), '--out_dir', out, '--base_cache', os.path.join(sc, '_base'),
@@ -346,7 +349,8 @@ def test_analysis_on_synthetic_scores(tmp_path):
     fr = pd.read_csv(out / 'frontier.csv')
     assert (fr[fr.factor == 0].cross_rel_change.abs() < 1e-9).all() and (fr[fr.factor == 2].cross_rel_change < 0).all()
     eq = pd.read_csv(out / 'equal_divergence.csv')
-    # KL_weight(2) = 4, KL_logit(lam) = 1.5 lam^2 on the grid {1, 2}: linear interpolation gives lam = 1 + 2.5/4.5
+    # With KL_weight(2) = 4 and KL_logit(lam) = 1.5 lam^2 on the grid {1, 2}, linear interpolation gives lam = 1 +
+    # 2.5/4.5.
     row = eq[(eq.factor_weight == 2) & (eq.seed == 42)].iloc[0]
     assert row.factor_logit == pytest.approx(1 + 2.5 / 4.5, abs=1e-6)
     assert set(pd.read_csv(out / 'truncated.csv').ckpt) == {20, 100}
@@ -366,28 +370,31 @@ def test_extend_cut_outputs(tmp_path):
          '--base_cache', base, '--smoke')
     lo = pd.read_csv(os.path.join(out, 'own__logit.csv'), dtype={'item': str})
     n_cut = {f: int((~g.ended).sum()) for f, g in lo.groupby('factor')}
-    assert n_cut[0.0] > 0 and n_cut[1.0] > 0          # the random model rarely ends within 8 tokens
+    # The random model rarely concludes an answer within 8 tokens.
+    assert n_cut[0.0] > 0 and n_cut[1.0] > 0
     args = ['scripts/extend_cut_outputs.py', '--model', 'x', '--task', 'gsm8k', '--base_cache', base, '--smoke']
-    _run(*args)                                       # base model first
+    # The base model is processed first.
+    _run(*args)
     adapter = args + ['--adapter_dir', os.path.join(ad, name), '--out_dir', out]
     _run(*adapter)
     for form in ('logit', 'weight'):
         ext = pd.read_csv(os.path.join(out, f'own__{form}__ext.csv'), dtype={'item': str})
-        assert set(ext.factor) == {0.0, 0.5, 1.0} and (ext.budget == 16).all()      # nothing above --max_factor
+        # No factor above --max_factor is processed.
+        assert set(ext.factor) == {0.0, 0.5, 1.0} and (ext.budget == 16).all()
         assert len(ext[ext.factor == 0]) == n_cut[0.0] and (ext.n_tokens > 8).all() | ext.ended.all()
-    # deterministic decoding: the new answer starts with the old one
+    # Decoding is deterministic, so the regenerated answer begins with the original one.
     old = {(o['factor'], o['item']): o['text'] for o in map(json.loads, open(os.path.join(out, 'own__logit__outputs.jsonl')))}
     new = [json.loads(l) for l in open(os.path.join(out, 'own__logit__ext_outputs.jsonl'))]
     ascii_old = [(o, old[(o['factor'], o['item'])]) for o in new if old[(o['factor'], o['item'])].isascii()]
     assert new and all(o['text'].startswith(t.rstrip()) for o, t in ascii_old)
-    # factor 1 is shared by the two forms; a second run does nothing
+    # Factor 1 is shared by the two forms, and a second run performs no further work.
     e_l, e_w = (pd.read_csv(os.path.join(out, f'own__{f}__ext.csv'), dtype={'item': str}) for f in ('logit', 'weight'))
     a, b = e_l[e_l.factor == 1].set_index('item'), e_w[e_w.factor == 1].set_index('item')
     assert (a.n_tokens == b.n_tokens.reindex(a.index)).all()
     before = os.path.getsize(os.path.join(out, 'own__logit__ext.csv'))
     _run(*adapter)
     assert os.path.getsize(os.path.join(out, 'own__logit__ext.csv')) == before
-    # the analysis uses the regenerated rows
+    # The analysis uses the regenerated rows.
     sys.path.insert(0, os.path.join(ROOT, 'scripts', 'analysis'))
     import summarize
     merged = summarize._with_ext(os.path.join(out, 'own__logit.csv'))
@@ -422,7 +429,8 @@ def test_greedy_plausibility_constraint(tm):
                 break
             ref.append(tkn); seq.append(tkn)
         assert ids == ref
-    assert changed                                    # the constraint excluded at least one unconstrained choice
+    # The constraint excluded at least one token chosen by the unconstrained rule.
+    assert changed
     assert tm.greedy(ctx, 'logit', lam, n, plausibility=1.0) == tm.greedy(ctx, 'logit', 1.0, n)
     assert tm.greedy(ctx, 'logit', lam, n, plausibility=1e-30) == tm.greedy(ctx, 'logit', lam, n)
     with pytest.raises(ValueError):

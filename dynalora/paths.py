@@ -19,12 +19,12 @@ HELP = f'results root (default: ${ENV_VAR} if set, else {COLAB_RESULTS})'
 
 
 def default_results():
-    """The results root when no ``--results`` argument is given."""
+    """Return the results root used when no ``--results`` argument is given."""
     return os.environ.get(ENV_VAR) or COLAB_RESULTS
 
 
 def add_results_arg(ap):
-    """Adds ``--results`` to an ``argparse`` parser."""
+    """Add the ``--results`` argument to an ``argparse`` parser."""
     ap.add_argument('--results', default=default_results(), help=HELP)
     return ap
 

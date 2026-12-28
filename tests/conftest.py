@@ -17,7 +17,8 @@ def _adapter(model, targets, out):
     torch.manual_seed(1)
     pm = get_peft_model(model, LoraConfig(r=4, lora_alpha=8, lora_dropout=0.1, target_modules=targets,
                                           init_lora_weights=False, task_type='CAUSAL_LM'))
-    with torch.no_grad():   # make the adapter's effect clearly visible in the logits
+    # The adapter weights are enlarged so that the effect of the adapter is clearly visible in the logits.
+    with torch.no_grad():
         for n, p in pm.named_parameters():
             if 'lora_B' in n:
                 p.mul_(5.0)

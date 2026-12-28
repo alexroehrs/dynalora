@@ -58,7 +58,7 @@ def environment():
 
 
 def record_session(path, step, args=None, seeds=None, **extra):
-    """Appends one session entry (environment, step name, arguments, seeds, extra fields) to ``path``."""
+    """Append one session entry (environment, step name, arguments, seeds and extra fields) to ``path``."""
     info = {}
     if os.path.exists(path):
         with open(path) as f:

@@ -25,7 +25,8 @@ cv = pd.read_csv(f'{A}/curves.csv'); sd = pd.read_csv(f'{A}/curves_seeds.csv'); 
 eq = pd.read_csv(f'{A}/equal_divergence.csv'); fr = pd.read_csv(f'{A}/frontier.csv'); cr = pd.read_csv(f'{A}/cross.csv')
 be = pd.read_csv(f'{A}/bench.csv'); tr = pd.read_csv(f'{A}/truncated.csv'); am = pd.read_csv(f'{A}/amplification.csv')
 full = cv[cv.ckpt == 100]
-N = {}        # numbers quoted in the text, written to numbers.txt
+# Quantities quoted in the text of the manuscript, written to numbers.txt.
+N = {}
 
 
 def f1(x):
@@ -152,7 +153,8 @@ def kl_table():
     for model in (Q, P):
         for i, t in enumerate(TASKS):
             k = kl[(kl.model == model) & (kl.task == t) & (kl.ckpt == 100)]
-            k1 = float(k[(k.form == 'logit') & (k.factor == 1)].kl_per_token.mean())   # mean over the training seeds
+            # Mean over the training seeds.
+            k1 = float(k[(k.form == 'logit') & (k.factor == 1)].kl_per_token.mean())
             e = eq[(eq.model == model) & (eq.task == t)].groupby('factor_weight').factor_logit.mean()
             cells = [f'{e[w]:.2f}' if w in e.index and not np.isnan(e[w]) else '--' for w in wcols]
             first = (r'\multirow{4}{*}{\shortstack[l]{' + MOD[model].replace('-Instruct', r'\\-Instruct').replace('-instruct', r'\\-instruct') + '}}') if i == 0 else ''
@@ -337,7 +339,9 @@ def eq_table():
             cells = []
             for w in wcols:
                 g = e[(e.factor_weight == w) & e.factor_logit.notna()]
-                if len(g):      # mean over the training seeds; bold when significant in most of them
+                # Mean over the training seeds; a value is set in bold when the difference is significant in the
+                # majority of the seeds.
+                if len(g):
                     c = f'{100 * g.weight_minus_logit.mean():+.1f}'
                     sig = ((g.diff_lo > 0) | (g.diff_hi < 0)).sum()
                     cells.append(r'\textbf{' + c + '}' if 2 * sig > len(g) else c)
@@ -579,7 +583,7 @@ for model in (Q, P):
     x = e[e.model == model]
     N[f'matched_range_{model}'] = {w: (round(float(x[x.factor_weight == w].factor_logit.min()), 2), round(float(x[x.factor_weight == w].factor_logit.max()), 2))
                                    for w in sorted(x.factor_weight.unique())}
-# width of the logit-space grid interval in which each matched factor falls
+# Width of the logit-space grid interval that contains each matched factor.
 widths = []
 for r in e.itertuples():
     g = np.sort(kl[(kl.model == r.model) & (kl.task == r.task) & (kl.seed == r.seed) & (kl.ckpt == 100) & (kl.form == 'logit')].factor.unique())

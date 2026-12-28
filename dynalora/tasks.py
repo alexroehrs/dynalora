@@ -75,7 +75,7 @@ def _pubmedqa_input(doc):
 
 
 def clean_gsm8k_answer(ans):
-    """The reference solution without the calculator annotations ``<<48/2=24>>``."""
+    """Return the reference solution without the calculator annotations ``<<48/2=24>>``."""
     return re.sub(r'<<[^>]*>>', '', ans).strip()
 
 
@@ -221,7 +221,7 @@ _NUM = re.compile(r'-?\d[\d,]*(?:\.\d+)?')
 
 
 def normalize_number(s):
-    """Canonical string of a number: no commas, currency or percent signs, no trailing zeros."""
+    """Return the canonical string of a number, without commas, currency or percent signs, or trailing zeros."""
     if s is None:
         return None
     m = _NUM.search(str(s).replace('$', ''))
@@ -238,7 +238,7 @@ def normalize_number(s):
 
 
 def gsm8k_prediction(text):
-    """The number after the last ``####`` marker, else the last number of the text."""
+    """Return the number that follows the last ``####`` marker or, in its absence, the last number of the text."""
     if '####' in text:
         p = normalize_number(text.split('####')[-1])
         if p is not None:
@@ -304,7 +304,7 @@ _SCORER = None
 
 
 def rouge(pred, ref):
-    """ROUGE-1, ROUGE-2 and ROUGE-L F1 (``rouge-score``, with stemming)."""
+    """Return the F-measures of ROUGE-1, ROUGE-2 and ROUGE-L (``rouge-score``, with stemming)."""
     global _SCORER
     if _SCORER is None:
         from rouge_score import rouge_scorer
@@ -314,13 +314,13 @@ def rouge(pred, ref):
 
 
 def repeated_bigram_share(ids):
-    """Share of the bigrams of a token sequence that repeat an earlier bigram (0 for fewer than 2 tokens)."""
+    """Return the share of the bigrams of a token sequence that repeat an earlier bigram (0 for fewer than 2 tokens)."""
     b = list(zip(ids, ids[1:]))
     return 0.0 if not b else 1.0 - len(set(b)) / len(b)
 
 
 def score_output(task, text, gold_answer):
-    """Per-item metrics of a generated answer."""
+    """Return the per-item metrics of a generated answer."""
     if task == 'gsm8k':
         p, g = gsm8k_prediction(text), gsm8k_gold(gold_answer)
         return {'pred': p if p is not None else '', 'gold': g, 'em': float(p is not None and p == g)}

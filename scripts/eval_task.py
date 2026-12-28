@@ -57,7 +57,8 @@ def log(msg):
 
 
 def _done(path, n_items):
-    """Factors with all ``n_items`` rows in a CSV, and the CSV (or None)."""
+    """Return the factors for which all ``n_items`` rows are present in a CSV file, together with the contents of the
+    file (or None)."""
     if not os.path.exists(path):
         return set(), None
     df = pd.read_csv(path, dtype={'gold': str, 'pred': str, 'item': str})
@@ -80,7 +81,7 @@ class Evaluator:
         if self.spec['kind'] == 'choice':
             self.opts = [T.answer_ids(tm.tok, o, eot=False) for o in self.spec['options']]
 
-    # rows without task/form/factor; the caller adds them
+    # The rows are returned without task, form and factor, which the caller adds.
     def _choice_rows(self, scores):
         rows = []
         for e, s in zip(self.ex, scores):
@@ -93,7 +94,8 @@ class Evaluator:
         return rows
 
     def choice(self, form, lambdas):
-        """{factor: rows} for a multiple-choice task; ``form='weight'`` takes one factor at a time."""
+        """Return the rows of a multiple-choice task indexed by factor; with ``form='weight'`` a single factor is
+        processed per call."""
         if form == 'logit':
             res = self.tm.choice_scores(self.ctx, self.opts, 'logit', lambdas, self.bs)
             return {lam: self._choice_rows([r[lam] for r in res]) for lam in lambdas}
@@ -108,7 +110,7 @@ class Evaluator:
         return out
 
     def generate(self, form, lam, plausibility=0.0):
-        """(rows, outputs) of a generation task at one factor."""
+        """Return the rows and the generated outputs of a generation task at one factor."""
         gen = self.tm.greedy(self.ctx, form, lam, self.spec['max_new_tokens'], self.bs, plausibility=plausibility)
         rows, outs = [], []
         for e, (ids, ended) in zip(self.ex, gen):
@@ -120,7 +122,8 @@ class Evaluator:
         return rows, outs
 
     def kl(self, form, lambdas, n_items):
-        """Rows of the teacher-forced likelihood of the reference answers and the KL to the base model."""
+        """Return the rows with the teacher-forced likelihood of the reference answers and the KL divergence from the
+        base model."""
         ex, ctx = self.ex[:n_items], self.ctx[:n_items]
         ans = [T.answer_ids(self.tm.tok, e['answer'], eot=True)[:self.spec.get('max_new_tokens', 8)] for e in ex]
         rows = []
@@ -215,7 +218,8 @@ def main():
                 for o in outs:
                     f.write(json.dumps({'factor': lam, **o}) + '\n')
 
-    # factor 0 (base model, shared by both forms and by all adapters) and factor 1 (the adapter, shared by both forms)
+    # Factor 0 is the base model, shared by both forms and by all adapters; factor 1 is the adapter as trained, shared
+    # by both forms.
     shared = {}
     if any(0.0 in v for v in todo.values()):
         done, df = _done(base_path, n)
@@ -256,7 +260,8 @@ def main():
                     if lam == 1.0:
                         shared[1.0] = (res[lam], None)
         else:
-            for lam in sorted(lams, key=lambda x: (x != 1.0, x)):   # factor 1 first, then reused by the other form
+            # Factor 1 is computed first and then reused by the other form.
+            for lam in sorted(lams, key=lambda x: (x != 1.0, x)):
                 rows, outs = timed('score', form, lam, lambda: ev.generate(form, lam))
                 write(form, lam, rows, outs)
                 if lam == 1.0:
