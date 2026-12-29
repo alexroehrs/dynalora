@@ -42,6 +42,10 @@ to ``<results>/level4/analysis/``:
                         along the optimizer steps (from ``train_log.json``), with the steps of the checkpoints,
                         for the adapters of the main run and for those trained again to save earlier checkpoints
                         (``adapters_rerun``);
+* ``test_sets.csv``     own-task scores on the test items outside the test set of the study and on independent
+                        samples (``scores_sets``), against those on the test set of the study;
+* ``bench_blocks.csv``  accuracy on the general benchmarks by blocks of 500 documents (``bench_1000``);
+* ``latency.csv``       latency and peak memory by GPU, batch size, context and output length (``latency``);
 * ``rerun.csv``         own-task score at factor 1 of the adapters trained again against those of the main run;
 * ``throughput.csv``    median decoding throughput per configuration and batch size (``scripts/throughput.py``),
                         with its ratio to the adapter as trained;
@@ -440,6 +444,63 @@ def rerun_check(data, again):
     return pd.DataFrame(rows)
 
 
+def test_sets(data, sets_dir, rng):
+    """Compare the own-task scores on other test items with those on the test set of the study.
+
+    ``sets_dir`` holds one directory per subset (``rest``: the test items outside the test set of the study;
+    ``sample<k>``: an independent sample), each with the layout of the score directory. For every point the table
+    gives the score on the test set of the study, on the subset and, for ``rest``, on the complete test set; above
+    factor 1 it also gives the paired change from factor 1 on the subset and on the complete test set.
+    """
+    rows = []
+    for d in sorted(glob.glob(os.path.join(sets_dir, '*'))):
+        subset = os.path.basename(d)
+        for key, rec in load(d).items():
+            if key not in data or 'own' not in rec or 'own' not in data[key]:
+                continue
+            model, task, seed, ckpt = key
+            for form in ('logit', 'weight'):
+                a = _wide(data[key]['own'][data[key]['own'].form == form])
+                b = _wide(rec['own'][rec['own'].form == form])
+                if a.empty or b.empty:
+                    continue
+                both = pd.concat([a, b]) if subset == 'rest' else None
+                for lam in [f for f in b.columns if f in a.columns]:
+                    sb = b[lam].dropna()
+                    if sb.empty:
+                        continue
+                    r = dict(model=model, task=task, seed=seed, ckpt=ckpt, subset=subset, form=form, factor=lam,
+                             n_main=int(a[lam].notna().sum()), score_main=a[lam].mean(), n_subset=len(sb), score_subset=sb.mean())
+                    if both is not None:
+                        r.update(n_all=int(both[lam].notna().sum()), score_all=both[lam].mean())
+                    if lam > 1 and 1.0 in b.columns:
+                        r['delta_subset'], r['delta_subset_lo'], r['delta_subset_hi'] = ci((b[lam] - b[1.0]).dropna(), rng)
+                        if both is not None and 1.0 in both.columns:
+                            r['delta_all'], r['delta_all_lo'], r['delta_all_hi'] = ci((both[lam] - both[1.0]).dropna(), rng)
+                    rows.append(r)
+    return pd.DataFrame(rows)
+
+
+def bench_blocks(bench_dir, size=500):
+    """Return the accuracy on the general benchmarks by consecutive blocks of ``size`` documents, from benchmark
+    files scored on more documents than the first block."""
+    rows = []
+    for f in sorted(glob.glob(os.path.join(bench_dir, 'bench__*.csv.gz'))):
+        df = pd.read_csv(f)
+        m = NAME.match(f'{df.model.iloc[0]}__{df.config.iloc[0]}')
+        if not m:
+            continue
+        df['block'] = df.doc_id // size
+        acc = df.groupby(['block', 'method', 'lambda', 'task'])['acc'].mean().reset_index()
+        for (block, meth, lam), g in acc.groupby(['block', 'method', 'lambda']):
+            base = acc[(acc.block == block) & (acc.method == 'logit') & (acc['lambda'] == 0)].set_index('task')['acc']
+            g = g.set_index('task')['acc']
+            rows.append(dict(model=m['model'], task=m['task'], seed=int(m['seed']), block=int(block), form=meth, factor=lam,
+                             tasks=len(g), acc=100 * g.mean(), base=100 * base.mean(),
+                             rel_change=100 * float((g / base.reindex(g.index) - 1).mean())))
+    return pd.DataFrame(rows)
+
+
 def losses(adapters):
     """Return the validation loss, and the training loss where it was recorded, of every fully trained adapter along
     the optimizer steps, as written to ``train_log.json`` by ``scripts/train_task_chat.py``."""
@@ -749,6 +810,26 @@ def throughput(tdir):
     return g
 
 
+def latency(ldir):
+    """Return the median latency and the peak memory by GPU, model, configuration, context, batch size and output
+    length, with the ratios of the throughput and of the peak memory to those of the adapter as trained."""
+    fs = sorted(glob.glob(os.path.join(ldir, '*.csv')))
+    if not fs:
+        return pd.DataFrame()
+    df = pd.concat([pd.read_csv(f) for f in fs], ignore_index=True)
+    k = ['gpu', 'gpu_gb', 'model', 'dtype', 'config', 'factor', 'context', 'batch_size', 'new_tokens']
+    g = df.groupby(k, as_index=False, dropna=False).agg(
+        context_tokens=('context_tokens', 'mean'), oom=('oom', 'max'), first_token_s=('first_token_s', 'median'),
+        seconds=('seconds', 'median'), tokens_per_s=('tokens_per_s', 'median'), peak_gb=('peak_gb', 'max'),
+        repeats=('repeat', 'count'))
+    j = ['gpu', 'model', 'context', 'batch_size', 'new_tokens']
+    ref = g[g.config == 'adapter'].set_index(j)
+    idx = pd.MultiIndex.from_frame(g[j])
+    g['relative_to_adapter'] = g.tokens_per_s.to_numpy() / ref.tokens_per_s.reindex(idx).to_numpy()
+    g['memory_relative_to_adapter'] = g.peak_gb.to_numpy() / ref.peak_gb.reindex(idx).to_numpy()
+    return g
+
+
 def main():
     ap = add_results_arg(argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter))
     ap.add_argument('--level', default='level4', help='subdirectory of the results root (default: level4)')
@@ -760,24 +841,27 @@ def main():
     if not data:
         raise SystemExit(f'no scores under {root}/scores')
     # An independent random stream is assigned to each analysis.
-    r_cv, r_cr, r_eq, r_am, r_pl, r_ge, r_ks, r_ss = (np.random.default_rng([a.seed, i]) for i in range(8))
+    r_cv, r_cr, r_eq, r_am, r_pl, r_ge, r_ks, r_ss, r_ts = (np.random.default_rng([a.seed, i]) for i in range(9))
     cv = curves(data, r_cv); cr = cross(data, r_cr); be = bench(os.path.join(root, 'bench'))
     fr = frontier(cv, cr, be); kl = kl_table(data); eq = equal_divergence(data, kl, r_eq)
     at = attenuation(cv); am = amplification(data, r_am); tr = truncated(cv); sd = seeds(cv)
     pl = plausibility(os.path.join(root, 'scores'), r_pl); th = throughput(os.path.join(root, 'throughput'))
+    la = latency(os.path.join(root, 'latency'))
     ge = gsm8k_errors(os.path.join(root, 'scores'), r_ge)
     ks = kl_sensitivity(data, r_ks)
     # The adapters trained again to save earlier checkpoints are kept in a directory of their own.
     ls = pd.concat([losses(os.path.join(root, 'adapters')).assign(run='main'),
                     losses(os.path.join(root, 'adapters_rerun')).assign(run='rerun')], ignore_index=True)
     rr = rerun_check(data, load(os.path.join(root, 'scores_rerun')))
+    ts = test_sets(data, os.path.join(root, 'scores_sets'), r_ts); bb = bench_blocks(os.path.join(root, 'bench_1000'))
     sc, sa, se = subsets(data, eq, r_ss)
     dc = divergence_contexts(data)
     for name, df in (('curves', cv), ('curves_seeds', sd), ('cross', cr), ('bench', be), ('frontier', fr), ('kl', kl),
                      ('equal_divergence', eq), ('attenuation', at), ('amplification', am), ('truncated', tr),
                      ('plausibility', pl), ('throughput', th), ('gsm8k_errors', ge), ('kl_sensitivity', ks),
                      ('loss_curves', ls), ('subset_curves', sc), ('subset_amplification', sa),
-                     ('subset_equal_divergence', se), ('divergence_contexts', dc), ('rerun', rr)):
+                     ('subset_equal_divergence', se), ('divergence_contexts', dc), ('rerun', rr), ('test_sets', ts),
+                     ('bench_blocks', bb), ('latency', la)):
         if df is None or df.empty:
             print(f'{name}: no input yet, skipped'); continue
         df.to_csv(os.path.join(out, f'{name}.csv'), index=False)

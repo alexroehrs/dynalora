@@ -230,6 +230,13 @@ def test_train_and_eval_scripts(tmp_path):
         _run('scripts/divergence_contexts.py', '--model', 'x', '--task', task, '--adapter_dir', os.path.join(ad, name),
              '--out_dir', out, '--smoke')
         assert os.path.getsize(os.path.join(out, 'div__logit.csv')) == size
+        if task == 'gsm8k':
+            # The test items outside the test set of the study are scored in a directory of their own.
+            rest = os.path.join(sc, 'sets', 'rest', name)
+            _run('scripts/eval_task.py', '--model', 'x', '--task', task, '--adapter_dir', os.path.join(ad, name), '--out_dir', rest,
+                 '--base_cache', os.path.join(sc, 'sets', 'rest', '_base'), '--subset', 'rest', '--smoke')
+            r = pd.read_csv(os.path.join(rest, 'own__weight.csv'), dtype={'item': str})
+            assert r.item.str.startswith('rest_').all() and r.item.nunique() == 6 and sorted(r.factor.unique()) == [0, 0.5, 1, 2]
         lo, we = (pd.read_csv(os.path.join(out, f'own__{f}.csv')) for f in ('logit', 'weight'))
         # The base model and the adapter as trained coincide in both forms.
         for lam in (0, 1):
@@ -358,6 +365,11 @@ def test_analysis_on_synthetic_scores(tmp_path):
     with open(d / 'own__weight__outputs.jsonl', 'w') as f:
         for r_ in g.itertuples():
             f.write(json.dumps({'factor': r_.factor, 'item': r_.item, 'text': r_.text}) + '\n')
+    # Scores of the same adapter on other test items, in the layout of the score directory.
+    d = tmp_path / 'level4' / 'scores_sets' / 'rest' / 'm__pubmedqa__s42'; d.mkdir(parents=True)
+    for form in ('logit', 'weight'):
+        f = frame('pubmedqa', form, p_own); f['item'] = 'r' + f['item']
+        f.to_csv(d / f'own__{form}.csv', index=False)
     # A training log with the validation loss, the training loss and one checkpoint at 20% of the steps.
     ad = tmp_path / 'level4' / 'adapters' / 'm__pubmedqa__s42'; ad.mkdir(parents=True)
     with open(ad / 'train_log.json', 'w') as f:
@@ -383,6 +395,10 @@ def test_analysis_on_synthetic_scores(tmp_path):
     assert sa.factor.min() > 1 and ((sa.gain_in_both + sa.loss_in_both) <= 1 + 1e-12).all()
     se = pd.read_csv(out / 'subset_equal_divergence.csv')
     matched = pd.read_csv(out / 'equal_divergence.csv').dropna(subset=['factor_logit'])
+    ts = pd.read_csv(out / 'test_sets.csv')
+    assert set(ts.subset) == {'rest'} and (ts.n_main == 40).all() and (ts.n_subset == 40).all() and (ts.n_all == 80).all()
+    assert ts.score_all.to_numpy() == pytest.approx(((ts.score_main + ts.score_subset) / 2).to_numpy())
+    assert ts[ts.factor > 1].delta_all.notna().all() and ts[ts.factor <= 1].delta_all.isna().all()
     dc = pd.read_csv(out / 'divergence_contexts.csv')
     assert set(dc.context) == {'reference'} and set(dc.measure) == {'kl', 'reverse_kl', 'js'}
     for measure in ('kl', 'js'):
@@ -411,6 +427,16 @@ def test_analysis_on_synthetic_scores(tmp_path):
     assert pd.read_csv(out / 'amplification.csv').factor.min() > 1
     for f in ('fig_task_curves__m.pdf', 'fig_task_frontier__m.pdf', 'fig_task_truncated.pdf', 'SUMMARY.md'):
         assert (out / f).exists()
+
+
+def test_other_test_subsets_are_checked():
+    """A subset other than the test set of the study is defined for the tasks that have such items."""
+    for task, subset in (('pubmedqa', 'rest'), ('yelp5', 'rest'), ('gsm8k', 'sample1'), ('gsm8k', 'other')):
+        with pytest.raises(ValueError):
+            T.load_examples(task, 'test', smoke=True, subset=subset)
+    with pytest.raises(ValueError):
+        T.load_examples('gsm8k', 'train', smoke=True, subset='rest')
+    assert all(e['id'].startswith('sample2_') for e in T.load_examples('yelp5', 'test', smoke=True, subset='sample2'))
 
 
 # ---- answers cut by the token budget -------------------------------------------------------------------
@@ -516,9 +542,24 @@ def test_plausibility_and_throughput_scripts(tmp_path):
     t = pd.read_csv(th)
     assert set(t.config) == {'base', 'adapter', 'weight', 'logit', 'logit_plaus', 'weight_merged'}
     assert (t.tokens == t.batch_size * 2 * 4).all() and (t.tokens_per_s > 0).all()
+    # A second threshold is appended to the same file and analyzed separately.
+    _run(*args, '--alpha', '0.5')
+    assert sorted(pd.read_csv(os.path.join(out, 'plaus__logit.csv')).alpha.unique()) == [0.1, 0.5]
+    la = str(tmp_path / 'level4' / 'latency' / 'tiny__cpu.csv')
+    largs = ('scripts/latency.py', '--model', 'x', '--adapter_dir', adir, '--out', la, '--smoke')
+    _run(*largs)
+    t = pd.read_csv(la)
+    assert set(t.config) == {'base_plain', 'base', 'adapter', 'weight', 'logit', 'weight_merged'} and len(t) == 6 * 2 * 2 * 2
+    assert not t.oom.any() and (t.first_token_s > 0).all() and (t.seconds > 0).all()
+    assert (t[t.context == 'long'].context_tokens > t[t.context == 'task'].context_tokens.max()).all()
+    assert 'finished, skipped' in _run(*largs)
     _run('scripts/analysis/summarize.py', '--results', str(tmp_path))
     an = tmp_path / 'level4' / 'analysis'
     p = pd.read_csv(an / 'plausibility.csv')
+    assert sorted(p.alpha.unique()) == [0.1, 0.5]
+    p = p[p.alpha == 0.1]
+    g = pd.read_csv(an / 'latency.csv')
+    assert len(g) == 6 * 2 * 2 * 2 and g[g.config == 'adapter'].relative_to_adapter.eq(1).all()
     assert len(p) == 2 and p.delta_lo.le(p.delta).all() and 'delta_unconstrained' in p
     g = pd.read_csv(an / 'throughput.csv')
     assert g[g.config == 'adapter'].relative_to_adapter.eq(1).all()

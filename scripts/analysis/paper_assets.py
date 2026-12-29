@@ -497,6 +497,14 @@ def _opt(name):
 
 pl, th = _opt('plausibility'), _opt('throughput')
 if pl is not None:
+    # The table and the counts quoted in the text refer to the threshold of the main experiment; the other
+    # thresholds are summarized separately.
+    pl_all = pl
+    pl = pl[(pl.alpha - 0.1).abs() < 1e-9]
+    N['plaus_by_alpha'] = {f'{al:g}': dict(n=len(g), better_than_one=int((g.delta_lo > 0).sum()), worse_than_one=int((g.delta_hi < 0).sum()),
+                                           best_delta=round(100 * float(g.delta.max()), 1), ended_min=round(100 * float(g.ended.min()), 1),
+                                           scores={f'{t}|{f:g}': round(100 * float(v), 1) for (t, f), v in g[g.model == Q].groupby(['task', 'factor']).score.mean().items()})
+                           for al, g in pl_all.groupby('alpha')}
     fac = sorted(pl.factor.unique())
     rows = []
     for model in (Q, P):
@@ -697,6 +705,64 @@ if dc is not None and len(dc):
                                             diff_change_median=round(float((d - dr).abs().median()), 2) if len(m) else None,
                                             diff_change_max=round(float((d - dr).abs().max()), 1) if len(m) else None)
     N['divergence_contexts'] = info
+
+
+# ---- Latency and memory across batch sizes, contexts, output lengths and GPUs ---------------------------------------
+la = _opt('latency')
+if la is not None and len(la):
+    info = {}
+    for (gpu, model), g in la.groupby(['gpu', 'model']):
+        ok = g[~g.oom.astype(bool)]
+        w = ok.pivot_table(index=['context', 'batch_size', 'new_tokens'], columns='config',
+                           values=['tokens_per_s', 'peak_gb', 'first_token_s'])
+        r = dict(conditions=int(g.groupby(['context', 'batch_size', 'new_tokens']).ngroups), gpu_gb=float(g.gpu_gb.iloc[0]),
+                 dtype=str(g.dtype.iloc[0]), context_tokens={c: round(float(v), 0) for c, v in g.groupby('context').context_tokens.mean().items()},
+                 oom=sorted(f'{c}|{x}|b{b}|n{n}' for c, x, b, n in g[g.oom.astype(bool)][['config', 'context', 'batch_size', 'new_tokens']].itertuples(index=False)))
+        for name, num, den, col in (('weight_over_logit_speed', 'weight', 'logit', 'tokens_per_s'), ('logit_over_weight_memory', 'logit', 'weight', 'peak_gb'),
+                                    ('logit_over_weight_first_token', 'logit', 'weight', 'first_token_s'),
+                                    ('plain_over_disabled_speed', 'base_plain', 'base', 'tokens_per_s'),
+                                    ('merged_over_plain_speed', 'weight_merged', 'base_plain', 'tokens_per_s')):
+            if col in w and num in w[col] and den in w[col]:
+                q = (w[col][num] / w[col][den]).dropna()
+                if len(q):
+                    r[name] = dict(n=len(q), min=round(float(q.min()), 2), median=round(float(q.median()), 2), max=round(float(q.max()), 2))
+        if 'peak_gb' in w:
+            r['peak_gb_max'] = {c: round(float(w['peak_gb'][c].max()), 1) for c in w['peak_gb']}
+        info[f'{model}|{gpu}'] = r
+    N['latency'] = info
+
+
+# ---- Other test items: the rest of the test sets and independent samples -------------------------------------------
+ts = _opt('test_sets')
+if ts is not None and len(ts):
+    info = {}
+    for (subset, task), g in ts[ts.ckpt == 100].groupby(['subset', 'task']):
+        ref = g.score_all if subset == 'rest' else g.score_subset
+        gap = 100 * (ref - g.score_main).abs()
+        r = dict(points=len(g), adapters=int(g.groupby(['model', 'seed']).ngroups), items=sorted(int(x) for x in g.n_subset.unique()),
+                 gap_median=round(float(gap.median()), 2), gap_max=round(float(gap.max()), 1))
+        up = g[g.factor > 1]
+        col = 'delta_all' if subset == 'rest' else 'delta_subset'
+        if len(up) and col in up:
+            r.update(amp_n=len(up), amp_gains=int((up[col + '_lo'] > 0).sum()), amp_losses=int((up[col + '_hi'] < 0).sum()),
+                     amp_best=round(100 * float(up[col].max()), 1))
+        info[f'{subset}|{task}'] = r
+    N['test_sets'] = info
+    samples = ts[ts.subset.str.startswith('sample') & (ts.ckpt == 100)]
+    if len(samples):
+        k = ['model', 'task', 'seed', 'form', 'factor']
+        allv = pd.concat([samples[k + ['score_subset']].rename(columns={'score_subset': 'score'}),
+                          samples.drop_duplicates(k)[k + ['score_main']].rename(columns={'score_main': 'score'})])
+        sdv = 100 * allv.groupby(k).score.std()
+        N['test_samples_sd'] = dict(points=len(sdv), samples=int(samples.subset.nunique()) + 1, sd_median=round(float(sdv.median()), 2),
+                                    sd_max=round(float(sdv.max()), 2))
+bb = _opt('bench_blocks')
+if bb is not None and len(bb):
+    w = bb.pivot_table(index=['model', 'task', 'seed', 'form', 'factor'], columns='block', values='rel_change')
+    if 0 in w and 1 in w:
+        N['bench_blocks'] = dict(points=len(w), base={int(b): round(float(v), 1) for b, v in bb.groupby('block').base.mean().items()},
+                                 rel_change_gap_median=round(float((w[1] - w[0]).abs().median()), 2),
+                                 rel_change_gap_max=round(float((w[1] - w[0]).abs().max()), 1))
 
 
 # ---- Variation between disjoint halves of the test items ----------------------------------------------------------

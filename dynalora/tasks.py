@@ -84,15 +84,30 @@ def _subset(n_total, n, seed):
     return [int(i) for i in np.sort(idx)]
 
 
-def load_examples(task, split, n=None, smoke=False):
+def load_examples(task, split, n=None, smoke=False, subset='main'):
     """List of ``{'id', 'input', 'answer'}`` for ``split`` in ('train', 'test'). ``answer`` is the gold
     answer text (the option, the worked solution, or the reference summary). ``n`` caps the training pool
-    (default 8,000) or the test set (default 500)."""
+    (default 8,000) or the test set (default 500).
+
+    ``subset`` selects other test items than those of the study, to examine how the results depend on the sample:
+    ``'rest'`` returns every test item outside the test set of the study (``gsm8k`` and ``samsum``; ``n`` is
+    ignored), and ``'sample<k>'``, with k from 1, returns an independent sample of the same size and composition
+    drawn from the items outside it (``yelp5``)."""
     spec(task)
     if split not in ('train', 'test'):
         raise ValueError(split)
+    if subset != 'main':
+        k = int(subset[6:]) if subset.startswith('sample') and subset[6:].isdigit() else None
+        if split != 'test' or (subset != 'rest' and not k):
+            raise ValueError(f'subset {subset!r} of the {split} split')
+        if (subset == 'rest') != (task in ('gsm8k', 'samsum')) or (k and task != 'yelp5'):
+            raise ValueError(f'subset {subset!r} is not defined for {task}')
     if smoke:
-        return _smoke_examples(task, split, n or (48 if split == 'train' else 12))
+        ex = _smoke_examples(task, split, n or (48 if split == 'train' else 12))
+        if subset != 'main':
+            # Other items than those of the main test set, under identifiers of their own.
+            ex = [{**e, 'id': f'{subset}_{e["id"]}', 'input': e['input'] + ' and'} for e in ex[:max(len(ex) // 2, 2)]]
+        return ex
     from datasets import load_dataset
     n = n or (8000 if split == 'train' else 500)
     if task == 'pubmedqa':
@@ -116,6 +131,11 @@ def load_examples(task, split, n=None, smoke=False):
         else:
             labels = np.asarray(ds['label']); rng = np.random.default_rng(TEST_SUBSET_SEED); per = n // 5
             idx = sorted(int(i) for c in range(5) for i in rng.choice(np.flatnonzero(labels == c), size=per, replace=False))
+            if subset != 'main':
+                # An independent sample with the same number of reviews per star rating, outside the main test set.
+                rng, main = np.random.default_rng([TEST_SUBSET_SEED, int(subset[6:])]), set(idx)
+                idx = sorted(int(i) for c in range(5)
+                             for i in rng.choice([j for j in np.flatnonzero(labels == c) if int(j) not in main], size=per, replace=False))
         sub = ds.select(idx)
         return [{'id': f'{split}{i}', 'input': 'Review: ' + d['text'], 'answer': str(d['label'] + 1)}
                 for i, d in zip(idx, sub)]
@@ -124,6 +144,8 @@ def load_examples(task, split, n=None, smoke=False):
         idx = list(range(len(ds))) if split == 'train' else _subset(len(ds), n, TEST_SUBSET_SEED)
         if split == 'train' and n < len(idx):
             idx = _subset(len(ds), n, TRAIN_SUBSET_SEED)
+        if subset == 'rest':
+            idx = sorted(set(range(len(ds))) - set(idx))
         sub = ds.select(idx)
         return [{'id': f'{split}{i}', 'input': d['question'], 'answer': clean_gsm8k_answer(d['answer'])}
                 for i, d in zip(idx, sub)]
@@ -131,6 +153,8 @@ def load_examples(task, split, n=None, smoke=False):
         ds = load_dataset('knkarthick/samsum', split=split)
         ds = ds.filter(lambda d: bool(d['dialogue']) and bool(d['summary']))
         idx = _subset(len(ds), n, TRAIN_SUBSET_SEED if split == 'train' else TEST_SUBSET_SEED)
+        if subset == 'rest':
+            idx = sorted(set(range(len(ds))) - set(idx))
         sub = ds.select(idx)
         return [{'id': str(d['id']), 'input': d['dialogue'], 'answer': d['summary']} for d in sub]
     raise KeyError(task)

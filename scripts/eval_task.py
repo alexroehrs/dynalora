@@ -157,6 +157,8 @@ def main():
     ap.add_argument('--lambdas', nargs='+', type=float, default=LAMBDAS_LOGIT, help='logit-space factors')
     ap.add_argument('--lambdas_weight', nargs='+', type=float, default=LAMBDAS_WEIGHT, help='weight-space factors')
     ap.add_argument('--n_test', type=int, default=500)
+    ap.add_argument('--subset', default='main', help="test items: 'main' (the test set of the study), 'rest' or 'sample<k>' "
+                                                     '(see dynalora.tasks.load_examples); use a score directory and a base cache of their own')
     ap.add_argument('--kl_items', type=int, default=0, help='own task only: items for the KL and reference likelihood')
     ap.add_argument('--batch_size', type=int, default=8)
     ap.add_argument('--max_input_tokens', type=int, default=900)
@@ -183,7 +185,7 @@ def main():
     if a.adapter_dir is None:
         a.forms, grids = ['logit'], {'logit': [0.0]}
 
-    examples = T.load_examples(a.task, 'test', n=a.n_test, smoke=a.smoke)
+    examples = T.load_examples(a.task, 'test', n=a.n_test, smoke=a.smoke, subset=a.subset)
     n = len(examples)
     todo = {}
     for form in a.forms:

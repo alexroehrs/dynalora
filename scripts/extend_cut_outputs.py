@@ -90,6 +90,8 @@ def main():
     ap.add_argument('--max_new_tokens', type=int, default=768)
     ap.add_argument('--max_factor', type=float, default=1.0)
     ap.add_argument('--n_test', type=int, default=500)
+    ap.add_argument('--subset', default='main', help="test items: 'main' (the test set of the study), 'rest' or 'sample<k>' "
+                                                     '(see dynalora.tasks.load_examples); use a score directory and a base cache of their own')
     ap.add_argument('--batch_size', type=int, default=16)
     ap.add_argument('--max_input_tokens', type=int, default=900)
     ap.add_argument('--model_tag', default=None)
@@ -101,7 +103,7 @@ def main():
         a.model = smoke_chat_setup(os.path.join(a.base_cache, '_smoke_model'))
         a.n_test, a.batch_size, a.max_input_tokens, a.max_new_tokens = 12, 4, 64, 16
     mtag = a.model_tag or os.path.basename(a.model.rstrip('/'))
-    examples = T.load_examples(a.task, 'test', n=a.n_test, smoke=a.smoke)
+    examples = T.load_examples(a.task, 'test', n=a.n_test, smoke=a.smoke, subset=a.subset)
     regen = Regenerator(a, examples)
     base_csv = os.path.join(a.base_cache, f'{mtag}__{a.task}__n{a.n_test}.csv')
     base_ext = base_csv.replace('.csv', '__ext.csv')
