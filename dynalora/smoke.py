@@ -30,5 +30,11 @@ def smoke_chat_setup(tmp):
         tok.chat_template = CHATML
         cfg = GPT2Config(vocab_size=len(tok), n_layer=2, n_head=2, n_embd=64, n_positions=256,
                          bos_token_id=tok.eos_token_id, eos_token_id=tok.eos_token_id)
-        GPT2LMHeadModel(cfg).save_pretrained(mdir); tok.save_pretrained(mdir)
+        # The weights are drawn with a fixed seed, so that every script of a smoke run works on the same model
+        # whatever the directory in which it creates it; the state of the global generator is restored afterwards.
+        import torch
+        state = torch.get_rng_state(); torch.manual_seed(0)
+        model = GPT2LMHeadModel(cfg)
+        torch.set_rng_state(state)
+        model.save_pretrained(mdir); tok.save_pretrained(mdir)
     return mdir
