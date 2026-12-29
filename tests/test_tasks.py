@@ -211,6 +211,25 @@ def test_train_and_eval_scripts(tmp_path):
             kl = pd.read_csv(os.path.join(out, f'kl__{form}.csv'))
             assert len(kl) == 4 * 6 and (kl[kl.factor == 0].kl_sum.abs() < 1e-4).all()
             assert (kl[kl.factor == 2].kl_sum > 0).all()
+        # The divergence in the three contexts: the KL on the reference answers reproduces that of the evaluation.
+        _run('scripts/divergence_contexts.py', '--model', 'x', '--task', task, '--adapter_dir', os.path.join(ad, name),
+             '--out_dir', out, '--smoke')
+        for form in ('logit', 'weight'):
+            dv = pd.read_csv(os.path.join(out, f'div__{form}.csv'), dtype={'item': str})
+            kl = pd.read_csv(os.path.join(out, f'kl__{form}.csv'), dtype={'item': str})
+            ref = dv[dv.context == 'reference'].merge(kl, on=['item', 'factor'], suffixes=('', '_eval'))
+            assert len(ref) == 4 * 6 and ref.kl_sum.to_numpy() == pytest.approx(ref.kl_sum_eval.to_numpy(), abs=1e-4)
+            assert (dv[['kl_sum', 'rkl_sum', 'js_sum']] >= 0).all().all() and (dv.js_sum <= dv.n_tok * 0.6932).all()
+            assert (dv[dv.factor == 0][['kl_sum', 'rkl_sum', 'js_sum']].abs() < 1e-4).all().all()
+            generated = T.spec(task)['kind'] != 'choice'
+            assert set(dv.context) == ({'reference', 'generated', 'unrelated'} if generated else {'reference', 'unrelated'})
+            assert len(dv[dv.context == 'unrelated']) == 4 * 6
+            if generated:
+                assert sorted(dv[dv.context == 'generated'].factor.unique()) == [0.5, 1, 2]
+        size = os.path.getsize(os.path.join(out, 'div__logit.csv'))
+        _run('scripts/divergence_contexts.py', '--model', 'x', '--task', task, '--adapter_dir', os.path.join(ad, name),
+             '--out_dir', out, '--smoke')
+        assert os.path.getsize(os.path.join(out, 'div__logit.csv')) == size
         lo, we = (pd.read_csv(os.path.join(out, f'own__{f}.csv')) for f in ('logit', 'weight'))
         # The base model and the adapter as trained coincide in both forms.
         for lam in (0, 1):
@@ -321,6 +340,9 @@ def test_analysis_on_synthetic_scores(tmp_path):
                                         kl_sum=2 * lam ** 2 * (1.0 if form == 'weight' else 1.5))
                                    for lam in p_own for it in items[:10]])
                 kl.to_csv(d / f'kl__{form}.csv', index=False)
+                # The same divergence stored as measured in the reference context, with the Jensen-Shannon divergence
+                # as a fixed fraction of it, which leaves the matched factor unchanged.
+                kl.assign(context='reference', rkl_sum=kl.kl_sum, js_sum=kl.kl_sum / 4).to_csv(d / f'div__{form}.csv', index=False)
     d = root / 'm__gsm8k__s42'; d.mkdir()
     # Items 0 to 9 are correct at every factor. At factor 2, items 10 to 12 exceed the token budget, items 13 to 16
     # contain an inconsistent equation and items 17 to 19 contain consistent equations only.
@@ -361,6 +383,13 @@ def test_analysis_on_synthetic_scores(tmp_path):
     assert sa.factor.min() > 1 and ((sa.gain_in_both + sa.loss_in_both) <= 1 + 1e-12).all()
     se = pd.read_csv(out / 'subset_equal_divergence.csv')
     matched = pd.read_csv(out / 'equal_divergence.csv').dropna(subset=['factor_logit'])
+    dc = pd.read_csv(out / 'divergence_contexts.csv')
+    assert set(dc.context) == {'reference'} and set(dc.measure) == {'kl', 'reverse_kl', 'js'}
+    for measure in ('kl', 'js'):
+        g = dc[dc.measure == measure].merge(matched, on=['model', 'task', 'seed', 'factor_weight'], suffixes=('', '_eq'))
+        assert len(g) == len(matched) and g.factor_logit.to_numpy() == pytest.approx(g.factor_logit_eq.to_numpy(), abs=1e-9)
+        assert g['diff'].to_numpy() == pytest.approx(g.weight_minus_logit.to_numpy(), abs=1e-9)
+        assert g.factor_logit_reference.to_numpy() == pytest.approx(g.factor_logit.to_numpy(), abs=1e-9)
     assert se.same_side_in_both.between(0, 1).all() and len(se) == len(matched)
     assert se['diff'].to_numpy() == pytest.approx(matched.weight_minus_logit.to_numpy(), abs=1e-9)
     ge = pd.read_csv(out / 'gsm8k_errors.csv').set_index('factor')

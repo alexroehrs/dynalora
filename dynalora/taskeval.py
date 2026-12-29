@@ -6,12 +6,14 @@
               with the adapter disabled, except at lam = 0 and lam = 1, which need one);
 * ``weight``  the adapted model with every LoRA scaling multiplied by lam (one pass).
 
-Three operations are provided, all batched, with left padding and explicit position ids so that the result
+Four operations are provided, all batched, with left padding and explicit position ids so that the result
 of an example does not depend on the batch it is in:
 
 * ``answer_logliks``: log-likelihood of given answer token sequences after their contexts, for a list of
   logit-space factors at once (they share the two passes) or for the weight scale currently set; it also
   returns the summed KL divergence KL(p_lam || p_base) over the answer positions, at temperature 1;
+* ``divergences``: KL(p_lam || p_base), the reverse divergence and the Jensen-Shannon divergence, summed over
+  the positions of given continuations, in the same two modes;
 * ``choice_scores``: log-likelihood of every option of a multiple-choice item (the option with the highest
   one is the prediction, as in the lm-evaluation-harness);
 * ``greedy``: greedy decoding with key-value caches (one cache per pass) until a stop token or
@@ -19,6 +21,7 @@ of an example does not depend on the batch it is in:
 """
 import inspect
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 
@@ -119,6 +122,43 @@ class TaskModel:
                     kl = (lp.exp() * (lp - base_lp)).sum(-1).clamp(min=0).sum() if need_base else float('nan')
                     res[key] = (float(lp.gather(-1, tgt[:, None]).sum()), float(kl),
                                 bool((lp.argmax(-1) == tgt).all()))
+                out[i] = res
+            del yb, ya
+        return out
+
+    @torch.no_grad()
+    def divergences(self, contexts, answers, form, lambdas=None, batch_size=8):
+        """For every (context ids, continuation ids) pair: ``{factor: (kl, reverse_kl, js)}``, each summed over the
+        positions of the continuation under teacher forcing. ``kl`` is KL(p || p_base), ``reverse_kl`` is
+        KL(p_base || p) and ``js`` the Jensen-Shannon divergence between the two distributions, in nats.
+        ``form='logit'`` returns one entry per value of ``lambdas``; ``form='weight'`` uses the weight scale
+        currently set and returns the single key ``None``."""
+        if form not in ('logit', 'weight'):
+            raise ValueError(form)
+        keys = list(lambdas) if form == 'logit' else [None]
+        out = [None] * len(contexts)
+        order = sorted(range(len(contexts)), key=lambda i: -(len(contexts[i]) + len(answers[i])))
+        log2 = float(np.log(2.0))
+        for s in range(0, len(order), batch_size):
+            idx = order[s:s + batch_size]
+            seqs = [(list(contexts[i]) + list(answers[i]))[:-1] for i in idx]
+            k = max(len(answers[i]) for i in idx)
+            ids, att, pos = self._batch(seqs)
+            yb = self._tail_logits(ids, att, pos, False, k)
+            ya = self._tail_logits(ids, att, pos, True, k) if self.has_adapter else yb
+            for j, i in enumerate(idx):
+                n = len(answers[i])
+                base = yb[j, k - n:]
+                lb = F.log_softmax(base, -1)
+                res = {}
+                for key in keys:
+                    y = ya[j, k - n:] if key is None else base + key * (ya[j, k - n:] - base)
+                    lp = F.log_softmax(y, -1)
+                    lm = torch.logaddexp(lp, lb) - log2
+                    kl = (lp.exp() * (lp - lb)).sum(-1).clamp(min=0).sum()
+                    rkl = (lb.exp() * (lb - lp)).sum(-1).clamp(min=0).sum()
+                    js = (0.5 * (lp.exp() * (lp - lm)).sum(-1) + 0.5 * (lb.exp() * (lb - lm)).sum(-1)).clamp(min=0).sum()
+                    res[key] = (float(kl), float(rkl), float(js))
                 out[i] = res
             del yb, ya
         return out

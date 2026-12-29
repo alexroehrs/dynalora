@@ -664,6 +664,26 @@ if ks is not None:
                                         round(r.boot_hi, 2)) for r in ks.assign(w=w).sort_values('w').tail(3).itertuples()])
 
 
+# ---- Alignment with the divergence measured in other contexts and with other measures -----------------------------
+dc = _opt('divergence_contexts')
+if dc is not None and len(dc):
+    info = {}
+    for (context, measure), g in dc.groupby(['context', 'measure']):
+        m = g.dropna(subset=['factor_logit', 'factor_logit_reference'])
+        shift = (m.factor_logit - m.factor_logit_reference).abs()
+        d, dr = 100 * m['diff'], 100 * m.diff_reference
+        info[f'{context}|{measure}'] = dict(comparisons=len(g), matched=int(g.factor_logit.notna().sum()), compared=len(m),
+                                            adapters=int(g.groupby(['model', 'task', 'seed']).ngroups),
+                                            shift_median=round(float(shift.median()), 3) if len(m) else None,
+                                            shift_p90=round(float(shift.quantile(0.9)), 3) if len(m) else None,
+                                            shift_max=round(float(shift.max()), 3) if len(m) else None,
+                                            within2=int((d.abs() <= 2).sum()), within2_reference=int((dr.abs() <= 2).sum()),
+                                            same_side=int(((d.abs() <= 2) == (dr.abs() <= 2)).sum()),
+                                            diff_change_median=round(float((d - dr).abs().median()), 2) if len(m) else None,
+                                            diff_change_max=round(float((d - dr).abs().max()), 1) if len(m) else None)
+    N['divergence_contexts'] = info
+
+
 # ---- Variation between disjoint halves of the test items ----------------------------------------------------------
 sc, sa, se = _opt('subset_curves'), _opt('subset_amplification'), _opt('subset_equal_divergence')
 if sc is not None:

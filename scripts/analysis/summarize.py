@@ -35,6 +35,9 @@ to ``<results>/level4/analysis/``:
 * ``subset_curves.csv``, ``subset_amplification.csv``, ``subset_equal_divergence.csv``  variation of the own-task
                         score, of the change from factor 1 above it, and of the difference between the forms at
                         equal divergence over random splits of the test items into two disjoint halves;
+* ``divergence_contexts.csv``  the matched logit-space factor and the difference between the forms when the
+                        divergence is measured in another context (generated answers, unrelated text) or with
+                        another measure (reverse KL, Jensen-Shannon), from ``scripts/divergence_contexts.py``;
 * ``loss_curves.csv``   validation loss, and training loss where it was recorded, of every fully trained adapter
                         along the optimizer steps (from ``train_log.json``), with the steps of the checkpoints;
 * ``throughput.csv``    median decoding throughput per configuration and batch size (``scripts/throughput.py``),
@@ -95,8 +98,8 @@ def _with_ext(path):
 
 
 def load(scores):
-    """Return the score tables indexed by (model, task, seed, ckpt), each entry holding the frames 'own', 'cross' and
-    'kl'; ckpt equals 100 for the fully trained adapter."""
+    """Return the score tables indexed by (model, task, seed, ckpt), each entry holding the frames 'own', 'cross',
+    'kl' and 'div'; ckpt equals 100 for the fully trained adapter."""
     out = {}
     for d in sorted(glob.glob(os.path.join(scores, '*'))):
         m = NAME.match(os.path.basename(d))
@@ -104,7 +107,8 @@ def load(scores):
             continue
         key = (m['model'], m['task'], int(m['seed']), int(m['ckpt'] or 100))
         rec = {}
-        for kind, pat in (('own', 'own__*.csv'), ('cross', 'cross_*__*.csv'), ('kl', 'kl__*.csv')):
+        for kind, pat in (('own', 'own__*.csv'), ('cross', 'cross_*__*.csv'), ('kl', 'kl__*.csv'),
+                          ('div', 'div__*.csv')):
             fs = [f for f in glob.glob(os.path.join(d, pat)) if not f.endswith('__ext.csv')]
             if fs:
                 rec[kind] = pd.concat([_with_ext(f) for f in fs], ignore_index=True)
@@ -364,6 +368,57 @@ def subsets(data, eq, rng, splits=1000):
             ed.append(dict(model=model, task=task, seed=seed, factor_weight=r.factor_weight, n=n, diff=d.mean(),
                            half_sd=da.std(), within2=bool(inside), same_side_in_both=float(same.mean())))
     return pd.DataFrame(cv), pd.DataFrame(am), pd.DataFrame(ed)
+
+
+MEASURES = {'kl': 'kl_sum', 'reverse_kl': 'rkl_sum', 'js': 'js_sum'}
+
+
+def divergence_contexts(data):
+    """Repeat the alignment of the two forms with the divergence measured in each context and with each measure.
+
+    For every weight-space factor, the matched logit-space factor and the paired difference in own-task score are
+    computed as in ``equal_divergence``, on the logit-space factors available in the context. The columns with the
+    suffix ``_reference`` give the same quantities for the KL divergence on the reference answers restricted to
+    those factors, so that the two alignments are compared on the same grid.
+    """
+    rows = []
+    for (model, task, seed, ckpt), rec in data.items():
+        if ckpt != 100 or 'div' not in rec or 'own' not in rec:
+            continue
+        d, own = rec['div'], rec['own']
+        wl, ww = _wide(own[own.form == 'logit']), _wide(own[own.form == 'weight'])
+        if wl.empty or ww.empty:
+            continue
+
+        def per_token(context, form, col):
+            g = d[(d.context == context) & (d.form == form)]
+            m = g.groupby('factor').apply(lambda x: x[col].sum() / x.n_tok.sum(), include_groups=False) if len(g) else pd.Series(dtype=float)
+            m.loc[0.0] = 0.0
+            return m.sort_index()
+
+        def match(ml, mw, lam_w):
+            gl = np.array([f for f in ml.index if f in wl.columns], float)
+            seg = ((gl < 1) if lam_w < 1 else (gl >= 1)) | (gl == 1)
+            x, y = gl[seg], ml.loc[gl[seg]].to_numpy(float)
+            if len(x) < 2 or not np.all(np.diff(y) > 0) or not y.min() <= mw.loc[lam_w] <= y.max():
+                return np.nan, np.nan
+            lam = float(np.interp(mw.loc[lam_w], y, x))
+            return lam, _score_diff(ww, wl, x, lam_w, lam)
+
+        ref_l, ref_w = per_token('reference', 'logit', 'kl_sum'), per_token('reference', 'weight', 'kl_sum')
+        for context in sorted(d.context.unique()):
+            for name, col in MEASURES.items():
+                ml, mw = per_token(context, 'logit', col), per_token(context, 'weight', col)
+                for lam_w in mw.index:
+                    if lam_w in (0.0, 1.0) or lam_w not in ww.columns or lam_w not in ref_w.index:
+                        continue
+                    lam, diff = match(ml, mw, lam_w)
+                    lam_r, diff_r = match(ref_l.loc[[f for f in ref_l.index if f in ml.index]], ref_w, lam_w)
+                    rows.append(dict(model=model, task=task, seed=seed, context=context, measure=name,
+                                     factor_weight=lam_w, logit_factors=int(sum(f in wl.columns for f in ml.index)),
+                                     divergence=mw.loc[lam_w], factor_logit=lam, diff=diff,
+                                     factor_logit_reference=lam_r, diff_reference=diff_r))
+    return pd.DataFrame(rows)
 
 
 def losses(adapters):
@@ -694,11 +749,12 @@ def main():
     ge = gsm8k_errors(os.path.join(root, 'scores'), r_ge)
     ks = kl_sensitivity(data, r_ks); ls = losses(os.path.join(root, 'adapters'))
     sc, sa, se = subsets(data, eq, r_ss)
+    dc = divergence_contexts(data)
     for name, df in (('curves', cv), ('curves_seeds', sd), ('cross', cr), ('bench', be), ('frontier', fr), ('kl', kl),
                      ('equal_divergence', eq), ('attenuation', at), ('amplification', am), ('truncated', tr),
                      ('plausibility', pl), ('throughput', th), ('gsm8k_errors', ge), ('kl_sensitivity', ks),
                      ('loss_curves', ls), ('subset_curves', sc), ('subset_amplification', sa),
-                     ('subset_equal_divergence', se)):
+                     ('subset_equal_divergence', se), ('divergence_contexts', dc)):
         if df is None or df.empty:
             print(f'{name}: no input yet, skipped'); continue
         df.to_csv(os.path.join(out, f'{name}.csv'), index=False)
