@@ -39,7 +39,10 @@ to ``<results>/level4/analysis/``:
                         divergence is measured in another context (generated answers, unrelated text) or with
                         another measure (reverse KL, Jensen-Shannon), from ``scripts/divergence_contexts.py``;
 * ``loss_curves.csv``   validation loss, and training loss where it was recorded, of every fully trained adapter
-                        along the optimizer steps (from ``train_log.json``), with the steps of the checkpoints;
+                        along the optimizer steps (from ``train_log.json``), with the steps of the checkpoints,
+                        for the adapters of the main run and for those trained again to save earlier checkpoints
+                        (``adapters_rerun``);
+* ``rerun.csv``         own-task score at factor 1 of the adapters trained again against those of the main run;
 * ``throughput.csv``    median decoding throughput per configuration and batch size (``scripts/throughput.py``),
                         with its ratio to the adapter as trained;
 * ``fig_task_curves__<model>.pdf``, ``fig_task_frontier__<model>.pdf``, ``fig_task_truncated.pdf``;
@@ -421,6 +424,22 @@ def divergence_contexts(data):
     return pd.DataFrame(rows)
 
 
+def rerun_check(data, again):
+    """Compare, at factor 1, the adapters trained again with the adapters of the main run (same model, task and seed)."""
+    rows = []
+    for key, rec in again.items():
+        if key not in data or 'own' not in rec or 'own' not in data[key]:
+            continue
+        a, b = (_wide(d['own'][d['own'].form == 'weight']) for d in (rec, data[key]))
+        if 1.0 not in a.columns or 1.0 not in b.columns:
+            continue
+        items = a.index.intersection(b.index)
+        d = (a.loc[items, 1.0] - b.loc[items, 1.0]).dropna()
+        rows.append(dict(model=key[0], task=key[1], seed=key[2], n=len(d), score_rerun=a.loc[items, 1.0].mean(),
+                         score_main=b.loc[items, 1.0].mean(), diff=d.mean(), items_changed=int((d != 0).sum())))
+    return pd.DataFrame(rows)
+
+
 def losses(adapters):
     """Return the validation loss, and the training loss where it was recorded, of every fully trained adapter along
     the optimizer steps, as written to ``train_log.json`` by ``scripts/train_task_chat.py``."""
@@ -747,14 +766,18 @@ def main():
     at = attenuation(cv); am = amplification(data, r_am); tr = truncated(cv); sd = seeds(cv)
     pl = plausibility(os.path.join(root, 'scores'), r_pl); th = throughput(os.path.join(root, 'throughput'))
     ge = gsm8k_errors(os.path.join(root, 'scores'), r_ge)
-    ks = kl_sensitivity(data, r_ks); ls = losses(os.path.join(root, 'adapters'))
+    ks = kl_sensitivity(data, r_ks)
+    # The adapters trained again to save earlier checkpoints are kept in a directory of their own.
+    ls = pd.concat([losses(os.path.join(root, 'adapters')).assign(run='main'),
+                    losses(os.path.join(root, 'adapters_rerun')).assign(run='rerun')], ignore_index=True)
+    rr = rerun_check(data, load(os.path.join(root, 'scores_rerun')))
     sc, sa, se = subsets(data, eq, r_ss)
     dc = divergence_contexts(data)
     for name, df in (('curves', cv), ('curves_seeds', sd), ('cross', cr), ('bench', be), ('frontier', fr), ('kl', kl),
                      ('equal_divergence', eq), ('attenuation', at), ('amplification', am), ('truncated', tr),
                      ('plausibility', pl), ('throughput', th), ('gsm8k_errors', ge), ('kl_sensitivity', ks),
                      ('loss_curves', ls), ('subset_curves', sc), ('subset_amplification', sa),
-                     ('subset_equal_divergence', se), ('divergence_contexts', dc)):
+                     ('subset_equal_divergence', se), ('divergence_contexts', dc), ('rerun', rr)):
         if df is None or df.empty:
             print(f'{name}: no input yet, skipped'); continue
         df.to_csv(os.path.join(out, f'{name}.csv'), index=False)

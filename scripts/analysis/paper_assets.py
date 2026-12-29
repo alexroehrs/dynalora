@@ -21,9 +21,19 @@ plt.rcParams.update({'font.family': 'sans-serif', 'font.size': 8, 'axes.titlesiz
                      'xtick.labelsize': 8, 'ytick.labelsize': 8, 'legend.fontsize': 8, 'axes.linewidth': 0.6,
                      'pdf.fonttype': 42, 'ps.fonttype': 42})
 
-cv = pd.read_csv(f'{A}/curves.csv'); sd = pd.read_csv(f'{A}/curves_seeds.csv'); kl = pd.read_csv(f'{A}/kl.csv')
-eq = pd.read_csv(f'{A}/equal_divergence.csv'); fr = pd.read_csv(f'{A}/frontier.csv'); cr = pd.read_csv(f'{A}/cross.csv')
-be = pd.read_csv(f'{A}/bench.csv'); tr = pd.read_csv(f'{A}/truncated.csv'); am = pd.read_csv(f'{A}/amplification.csv')
+
+
+def _paper(df):
+    """Keep the rows of the two models of the study; adapters trained for the sensitivity analyses carry another
+    model tag and are reported separately."""
+    return df[df.model.isin([Q, P])].reset_index(drop=True) if 'model' in df.columns else df
+
+
+cv_all = pd.read_csv(f'{A}/curves.csv'); kl_all = pd.read_csv(f'{A}/kl.csv'); eq_all = pd.read_csv(f'{A}/equal_divergence.csv')
+am_all = pd.read_csv(f'{A}/amplification.csv')
+cv, kl, eq, am = _paper(cv_all), _paper(kl_all), _paper(eq_all), _paper(am_all)
+sd = _paper(pd.read_csv(f'{A}/curves_seeds.csv')); fr = _paper(pd.read_csv(f'{A}/frontier.csv'))
+cr = _paper(pd.read_csv(f'{A}/cross.csv')); be = _paper(pd.read_csv(f'{A}/bench.csv')); tr = _paper(pd.read_csv(f'{A}/truncated.csv'))
 full = cv[cv.ckpt == 100]
 # Quantities quoted in the text of the manuscript, written to numbers.txt.
 N = {}
@@ -115,12 +125,13 @@ def trunc_table():
     cols = [('logit', 1.0), ('logit', 1.25), ('logit', 1.5), ('weight', 1.25), ('weight', 1.5), ('weight', 2.0), ('weight', 3.0)]
     rows = []
     for t in TASKS:
-        for i, k in enumerate((10, 20, 40, 100)):
+        steps = [k for k in (2, 5, 10, 20, 40, 100) if len(tr[(tr.model == Q) & (tr.task == t) & (tr.ckpt == k)])] or [10, 20, 40, 100]
+        for i, k in enumerate(steps):
             cells = []
             for form, f in cols:
                 g = tr[(tr.model == Q) & (tr.task == t) & (tr.ckpt == k) & (tr.form == form) & (tr.factor == f)]
                 cells.append(f1(100 * g.score.iloc[0]) if len(g) else '--')
-            first = r'\multirow{4}{*}{' + TL[t] + '}' if i == 0 else ''
+            first = r'\multirow{%d}{*}{' % len(steps) + TL[t] + '}' if i == 0 else ''
             rows.append(f'{first} & {k}\\% & ' + ' & '.join(cells) + r' \\')
         if t != TASKS[-1]:
             rows.append(r'\midrule')
@@ -408,6 +419,10 @@ N['amp_comparisons'] = len(a); N['amp_gains'] = int((a.delta_lo > 0).sum()); N['
 af = a[a.ckpt == 100]; at = a[a.ckpt < 100]
 N['amp_full'] = (len(af), int((af.delta_lo > 0).sum()), int((af.delta_hi < 0).sum()))
 N['amp_trunc'] = (len(at), int((at.delta_lo > 0).sum()), int((at.delta_hi < 0).sum()))
+N['amp_trunc_by_ckpt'] = {int(k): (len(g), int((g.delta_lo > 0).sum()), int((g.delta_hi < 0).sum()), round(100 * float(g.delta.max()), 1))
+                           for k, g in at.groupby('ckpt')}
+N['trunc_gap_at_one'] = {int(k): {t: round(100 * float(g[g.task == t].minus_full.iloc[0]), 1) for t in TASKS if len(g[g.task == t])}
+                         for k, g in tr[(tr.model == Q) & (tr.ckpt < 100) & (tr.form == 'weight') & (tr.factor == 1.0)].groupby('ckpt')}
 for model in (Q, P):
     e = eq[(eq.model == model) & eq.factor_logit.notna()]
     N[f'eq_{model}'] = dict(n=len(e), weight_better=int((e.diff_lo > 0).sum()), logit_better=int((e.diff_hi < 0).sum()),
@@ -416,7 +431,7 @@ for model in (Q, P):
                                        lb=int(((e.diff_hi < 0) & (e.factor_weight < 1)).sum())),
                             above=dict(n=int((e.factor_weight > 1).sum()), wb=int(((e.diff_lo > 0) & (e.factor_weight > 1)).sum()),
                                        lb=int(((e.diff_hi < 0) & (e.factor_weight > 1)).sum())))
-att = pd.read_csv(f'{A}/attenuation.csv')
+att_all = pd.read_csv(f'{A}/attenuation.csv'); att = _paper(att_all)
 for model in (Q, P):
     g = att[att.model == model].groupby(['task', 'form', 'factor']).gain_kept.mean().unstack().round(0)
     N[f'gain_kept_{model}'] = g.to_dict('index')
@@ -462,7 +477,7 @@ Model & Form & Factor & At 1 & Score & Ended & Lost & Cut & Wrong equation & Con
 
 
 if os.path.exists(f'{A}/gsm8k_errors.csv'):
-    ge = pd.read_csv(f'{A}/gsm8k_errors.csv')
+    ge = _paper(pd.read_csv(f'{A}/gsm8k_errors.csv'))
     write('tab_gsm8k_errors.tex', gsm8k_errors_table(ge))
     g = ge[(ge.ckpt == 100) & (ge.factor > 1)]
     N['gsm8k_errors'] = {f'{m}|s{s}|{fo}|{f:g}': dict(at_one=round(100 * a1, 1), score=round(100 * sc, 1), ended=round(100 * e, 1),
@@ -477,7 +492,7 @@ if os.path.exists(f'{A}/gsm8k_errors.csv'):
 # ---- plausibility constraint and throughput (when their analysis tables exist) --------------------------------
 def _opt(name):
     f = f'{A}/{name}.csv'
-    return pd.read_csv(f) if os.path.exists(f) else None
+    return _paper(pd.read_csv(f)) if os.path.exists(f) else None
 
 
 pl, th = _opt('plausibility'), _opt('throughput')
@@ -705,13 +720,53 @@ if se is not None:
                                          half_sd_median=round(100 * float(se.half_sd.median()), 2))
 
 
+# ---- Sensitivity to the rank of the adapter ------------------------------------------------------------------------
+ranks = {}
+for tag_ in sorted(set(cv_all.model) - {Q, P}):
+    if tag_.startswith(Q + '-r') and tag_[len(Q) + 2:].isdigit():
+        ranks[int(tag_[len(Q) + 2:])] = tag_
+if ranks:
+    ranks[8] = Q
+    info = {}
+    for rank, tag_ in sorted(ranks.items()):
+        c = cv_all[(cv_all.model == tag_) & (cv_all.seed == 42) & (cv_all.ckpt == 100)]
+        e = eq_all[(eq_all.model == tag_) & (eq_all.seed == 42) & eq_all.factor_logit.notna()]
+        a_ = am_all[(am_all.model == tag_) & (am_all.seed == 42) & (am_all.ckpt == 100)]
+        g_ = att_all[(att_all.model == tag_) & (att_all.seed == 42)]
+        per = {}
+        for t in TASKS:
+            ct = c[c.task == t]
+            if ct.empty:
+                continue
+            one = ct[(ct.factor == 1.0) & (ct.form == 'weight')].score
+            et, at_, gt = e[e.task == t], a_[a_.task == t], g_[(g_.task == t) & (g_.factor == 0.5)]
+            per[t] = dict(at_one=round(100 * float(one.iloc[0]), 1) if len(one) else None,
+                          gain_kept_half={f: round(float(v), 0) for f, v in gt.groupby('form').gain_kept.mean().items()},
+                          matched={f'{w:g}': round(float(v), 2) for w, v in et.set_index('factor_weight').factor_logit.items()
+                                   if w in (0.25, 0.5, 2.0)},
+                          eq_n=len(et), eq_within2=int((et.weight_minus_logit.abs() <= 0.02).sum()),
+                          eq_largest=round(100 * float(et.weight_minus_logit.abs().max()), 1) if len(et) else None,
+                          amp_n=len(at_), amp_gains=int((at_.delta_lo > 0).sum()), amp_losses=int((at_.delta_hi < 0).sum()),
+                          amp_best=round(100 * float(at_.delta.max()), 1) if len(at_) else None)
+        info[rank] = per
+    N['rank'] = info
+
+
 # ---- Validation loss along training (appendix) --------------------------------------------------------------------
 def fig_loss(lc):
     fig, axes = plt.subplots(1, 4, figsize=(7.0, 1.9))
+    main = lc[lc.run == 'main']
     for c, t in enumerate(TASKS):
         ax = axes[c]
+        # The run that saved the earlier checkpoints: its training loss and its validation loss at those checkpoints.
+        again = lc[(lc.run == 'rerun') & (lc.model == Q) & (lc.task == t) & (lc.step > 0)].sort_values('step')
+        h = again[again.kind == 'training']
+        if len(h):
+            ax.plot(h.step, h.loss, color='#555555', ls=':', lw=0.8, label='Training loss' if c == 0 else None)
+        ck = again[(again.kind == 'validation') & again.checkpoint.notna()]
+        ax.plot(ck.step, ck.loss, ls='', marker='o', ms=2.6, mfc='white', color='#2a78d6')
         for model, color, style, lab in ((Q, '#2a78d6', '-', 'Qwen2.5-7B'), (P, '#eb6834', '--', 'Phi-4-mini')):
-            g = lc[(lc.model == model) & (lc.task == t) & (lc.step > 0)]
+            g = main[(main.model == model) & (main.task == t) & (main.step > 0)]
             for i, (_, h) in enumerate(g[g.kind == 'validation'].groupby('seed')):
                 h = h.sort_values('step')
                 ax.plot(h.step, h.loss, color=color, ls=style, lw=1.0, label=lab if i == 0 else None)
@@ -724,15 +779,16 @@ def fig_loss(lc):
         if c == 0:
             ax.set_ylabel('Validation loss')
     h, l = axes[0].get_legend_handles_labels()
-    fig.legend(h, l, frameon=False, loc='upper center', ncol=2)
+    fig.legend(h, l, frameon=False, loc='upper center', ncol=len(l))
     fig.tight_layout(rect=(0, 0, 1, 0.9)); fig.savefig(os.path.join(OUT, 'images', 'fig_loss.pdf')); plt.close(fig)
 
 
 lc = _opt('loss_curves')
 if lc is not None:
-    lc = lc[lc.model.isin([Q, P])]
+    if 'run' not in lc.columns:
+        lc['run'] = 'main'
     fig_loss(lc)
-    v = lc[lc.kind == 'validation']
+    v = lc[(lc.kind == 'validation') & (lc.run == 'main')]
     info = {}
     for (model, task, seed), h in v.groupby(['model', 'task', 'seed']):
         h = h.sort_values('step'); first, last = h.loss.iloc[0], h.loss.iloc[-1]
@@ -744,6 +800,17 @@ if lc is not None:
     N['loss'] = info
     N['loss_last_change_max'] = round(max(abs(r['last_change']) for r in info.values()), 4)
     N['loss_training_recorded'] = sorted(f'{m}|{t}|s{s}' for (m, t, s), _ in lc[lc.kind == 'training'].groupby(['model', 'task', 'seed']))
+    again = {}
+    for (model, task, seed), h in lc[(lc.kind == 'validation') & (lc.run == 'rerun')].groupby(['model', 'task', 'seed']):
+        h = h.sort_values('step'); first, last = h.loss.iloc[0], h.loss.iloc[-1]
+        again[f'{model}|{task}|s{seed}'] = dict(start=round(float(first), 3), final=round(float(last), 3),
+                                                **{f'share_at_{int(x.checkpoint)}': round(float(100 * (first - x.loss) / (first - last)), 1)
+                                                   for x in h[h.checkpoint.notna()].itertuples()})
+    N['loss_rerun'] = again
+rr = _opt('rerun')
+if rr is not None and len(rr):
+    N['rerun'] = {f'{r.task}': dict(rerun=round(100 * r.score_rerun, 1), main=round(100 * r.score_main, 1), items_changed=int(r.items_changed), n=int(r.n))
+                  for r in rr.itertuples()}
 
 # ---- share of each answer among the gold labels and the predictions of the base model (multiple choice) ---------
 for model in (Q, P):
