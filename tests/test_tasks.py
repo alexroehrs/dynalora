@@ -237,6 +237,14 @@ def test_train_and_eval_scripts(tmp_path):
                  '--base_cache', os.path.join(sc, 'sets', 'rest', '_base'), '--subset', 'rest', '--smoke')
             r = pd.read_csv(os.path.join(rest, 'own__weight.csv'), dtype={'item': str})
             assert r.item.str.startswith('rest_').all() and r.item.nunique() == 6 and sorted(r.factor.unique()) == [0, 0.5, 1, 2]
+            # The cut answers of that subset are decoded again: the base model first, then the adapter.
+            bc = os.path.join(sc, 'sets', 'rest', '_base')
+            _run('scripts/extend_cut_outputs.py', '--model', 'x', '--task', task, '--base_cache', bc, '--subset', 'rest', '--smoke')
+            log = _run('scripts/extend_cut_outputs.py', '--model', 'x', '--task', task, '--base_cache', bc, '--subset', 'rest',
+                       '--adapter_dir', os.path.join(ad, name), '--out_dir', rest, '--max_factor', '3', '--smoke')
+            assert 'own: done' in log
+            e = pd.read_csv(os.path.join(rest, 'own__weight__ext.csv'), dtype={'item': str})
+            assert e.item.str.startswith('rest_').all()
         lo, we = (pd.read_csv(os.path.join(out, f'own__{f}.csv')) for f in ('logit', 'weight'))
         # The base model and the adapter as trained coincide in both forms.
         for lam in (0, 1):
@@ -427,6 +435,13 @@ def test_analysis_on_synthetic_scores(tmp_path):
     assert pd.read_csv(out / 'amplification.csv').factor.min() > 1
     for f in ('fig_task_curves__m.pdf', 'fig_task_frontier__m.pdf', 'fig_task_truncated.pdf', 'SUMMARY.md'):
         assert (out / f).exists()
+
+
+def test_number_beyond_float_range():
+    """A digit sequence too long for a float is kept as written and scored as a wrong answer."""
+    big = '9' * 400
+    assert T.normalize_number(big) == big and T.normalize_number('1,250.50') == '1250.5'
+    assert T.score_output('gsm8k', f'The answer is #### {big}', '#### 12')['em'] == 0
 
 
 def test_other_test_subsets_are_checked():

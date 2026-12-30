@@ -28,6 +28,7 @@ Fixed subsets (independent of the training seed):
 
 ``smoke=True`` returns small synthetic examples of the same shape without network access.
 """
+import math
 import os
 import random
 import re
@@ -256,6 +257,9 @@ def normalize_number(s):
         v = float(x)
     except ValueError:
         return None
+    if not math.isfinite(v):
+        # A digit sequence beyond the range of a float is kept as written; it equals no gold answer.
+        return x
     if v == int(v):
         return str(int(v))
     return repr(round(v, 6)).rstrip('0').rstrip('.')
